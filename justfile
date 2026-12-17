@@ -29,5 +29,10 @@ test: build-wasm
 hashes: build-wasm
     shasum -a 256 target/{{target}}/release/*.wasm
 
+# Verify deployed contracts' on-chain wasm hashes against release hashes.
+# Usage: just verify-deployment <network>
+verify-deployment network:
+    scripts/verify-deployment.sh {{network}}
+
 # Everything CI runs.
 ci: test build-wasm-logs hashes
