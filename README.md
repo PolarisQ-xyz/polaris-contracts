@@ -1224,3 +1224,6 @@ that applies to fund-safety-critical code.
 
 <!-- handsoff-issue-157 -->
 - #157: contracts/market: no aggregate read; clients need three or more RPC calls (get_market, is_paused, get_redstone_oracle, get_fee, get_price) per market
+
+<!-- handsoff-issue-295 -->
+- #295: README table of contents is missing about half the sections
