@@ -1227,3 +1227,6 @@ that applies to fund-safety-critical code.
 
 <!-- handsoff-issue-295 -->
 - #295: README table of contents is missing about half the sections
+
+<!-- handsoff-issue-296 -->
+- #296: README 'CPU & memory budget' table says 'measured by the test' instead of numbers
