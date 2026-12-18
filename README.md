@@ -987,20 +987,20 @@ feed ID for XLM/USD.
 ## Building & testing
 
 Build and test with [`just`](https://github.com/casey/just) — the recipes
-encode the required build order once, and CI runs the same targets:
+encode the required build steps once, and CI runs the same targets:
 
 ```sh
-just test        # build the wasm in order, then `cargo test --workspace`
+just test        # build the wasm, then `cargo test --workspace`
 just build-wasm  # release WASM only (requires `rustup target add wasm32v1-none`)
 just hashes      # sha256 of the release WASM artifacts
 just ci          # everything CI runs: test, diagnostic build, hashes
 ```
 
-The order matters: `polaris-market` is built first, on its own, because
-`polaris-vault`'s `contractimport!` reads its compiled wasm as a file at
-build time — a dependency Cargo's own graph doesn't know about (see "The
-capital-efficiency vault" above). That's why `cargo test --workspace` alone
-fails on a fresh clone; use `just test`.
+The wasm must be built before the tests: the vault and smart-wallet-factory
+tests embed sibling contracts' release wasm (market, smart-wallet,
+mock-lazer) from `target/` with `include_bytes!` — a dependency Cargo's own
+graph doesn't know about. That's why `cargo test --workspace` alone fails on
+a fresh clone; use `just test`.
 
 ### Diagnostic builds (`release-with-logs`)
 
@@ -1012,7 +1012,7 @@ the extra checks cost CPU instructions and the artifacts are not the ones
 whose hashes are recorded above.
 
 ```sh
-# diagnostic WASM for testnet debugging (same ordering rule as above)
+# diagnostic WASM for testnet debugging
 just build-wasm-logs
 # artifacts land in target/wasm32v1-none/release-with-logs/
 ```

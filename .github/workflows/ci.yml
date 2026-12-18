@@ -14,14 +14,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: dtolnay/rust-toolchain@fa3d70b0b1f0b0e0e0b0e0e0b0e0e0b0e0e0b0e0 # stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.91.0
           targets: wasm32v1-none
       - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
       - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2.0.0
-      # `just test` builds polaris-market's wasm first, then the rest, then
-      # runs the workspace tests — the `contractimport!` build order lives in
-      # the justfile, not here (see contracts/vault/src/lib.rs for why).
+      # `just test` builds every contract's wasm, then runs the workspace
+      # tests: the vault and smart-wallet-factory tests `include_bytes!`
+      # sibling wasm from target/ (see the justfile for the exact files).
       - run: just test
 
   coverage:
@@ -37,9 +38,9 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Build polaris-market's wasm first
-        # Same `contractimport!` file dependency as the `test` job above —
-        # the coverage run compiles and runs the same native test binaries,
-        # so it needs the same pre-built wasm.
+        # Same `include_bytes!` file dependency as the `test` job above —
+        # the coverage run compiles the same test modules, so the wasm they
+        # embed must already be in target/.
         run: cargo build --release --target wasm32v1-none -p polaris-market
       - name: Build the rest
         run: |
@@ -71,16 +72,9 @@ jobs:
         with:
           targets: wasm32v1-none
       - uses: Swatinem/rust-cache@v2
-      - name: Build polaris-market's wasm first
-        # Same `contractimport!` file dependency as the test job above:
-        # rustdoc still expands macros, so the sibling wasm must exist on
-        # disk before `cargo doc` runs.
-        run: cargo build --release --target wasm32v1-none -p polaris-market
-      - name: Build the rest
-        run: |
-          cargo build --release --target wasm32v1-none \
-            -p polaris-mock-lazer -p polaris-mock-redstone -p polaris-smart-wallet \
-            -p polaris-smart-wallet-factory -p polaris-vault -p polaris-perpetual
+      # No wasm prebuild: only `#[cfg(test)]` modules read wasm from target/,
+      # and rustdoc doesn't compile those. polaris-interface reads the copies
+      # committed under interface/wasm/.
       - name: cargo doc (deny warnings)
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
@@ -89,12 +83,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: dtolnay/rust-toolchain@fa3d70b0b1f0b0e0e0b0e0e0b0e0e0b0e0e0b0e0 # stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.91.0
           targets: wasm32v1-none
       - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
       - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2.0.0
-      # Build order (polaris-market first) is encoded in the justfile.
+      # The package list is encoded in the justfile.
       - run: just build-wasm
 
   wasm-build-with-logs:
@@ -109,6 +104,5 @@ jobs:
       - uses: extractions/setup-just@v2
       # Keeps the `release-with-logs` profile (Cargo.toml) from rotting: it is
       # only for diagnostic testnet deploys, never mainnet, but it must still
-      # compile. Same ordering constraint as the wasm-build job above, encoded
-      # in the justfile.
+      # compile. The package list is encoded in the justfile.
       - run: just build-wasm-logs
