@@ -63,6 +63,81 @@ pub fn cpmm_out(reserve_in: i128, reserve_out: i128, effective_in: i128) -> i128
     reserve_out - new_reserve_out
 }
 
+/// Largest number of seconds an oracle print may be dated ahead of ledger
+/// time. Shared by the SEP-40 legs and `polaris-perpetual`'s Lazer
+/// checkpoint bound, so every leg follows one skew rule.
+pub const MAX_FUTURE_SKEW_SECS: u64 = 60;
+
+/// `get_pool_growth()`'s answer to "how much of the AMM pool is fee yield,
+/// and how much is the seed plus price movement?" (#31). Every field is
+/// derived from the contract's existing `pool_yes`/`pool_no`/`initial_liquidity`
+/// on each call. Nothing extra is stored.
+///
+/// Why the split is clean: `buy`/`sell` without a fee would keep the
+/// constant product `k = pool_yes * pool_no` fixed while moving the price.
+/// Up to integer rounding, the fee is the only thing that grows `k`,
+/// because the pool keeps the full input but pays out only against the
+/// fee-reduced `effective_in`. So `sqrt(k)` is a price-independent measure
+/// of depth, and its growth over the seed is fee accrual. What's left in
+/// the pool's marked value is the price-driven part.
+///
+/// Exact identity, in collateral units (integer floors included):
+/// `pool_value == initial_liquidity + fee_growth + price_effect`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct PoolGrowth {
+    /// Seed collateral, which is also each reserve's starting depth.
+    pub initial_liquidity: i128,
+    pub pool_yes: i128,
+    pub pool_no: i128,
+    /// `floor(sqrt(pool_yes * pool_no))`: depth with the price effect
+    /// removed. Equals `initial_liquidity` on a fresh market.
+    pub invariant_liquidity: i128,
+    /// `invariant_liquidity - initial_liquidity`. Fee accrual, plus the
+    /// integer rounding in `cpmm_out`/`cpmm_sell_out`, which can go either
+    /// way by about one unit of `sqrt(k)` per trade. With a nonzero fee the
+    /// fee dominates, so this only goes negative on a market whose fee
+    /// curve is at `0` bps, and then only by that rounding.
+    pub fee_growth: i128,
+    /// The pool's YES + NO shares marked at the current implied price, the
+    /// same price `get_price` reports: `pool_yes * p_yes + pool_no * p_no`
+    /// with `p_yes = pool_no / (pool_yes + pool_no)`, which simplifies to
+    /// `floor(2 * pool_yes * pool_no / (pool_yes + pool_no))`.
+    pub pool_value: i128,
+    /// `pool_value - invariant_liquidity`: the price-driven part. Always
+    /// `<= 0` (a harmonic mean never exceeds the geometric mean). This is
+    /// the AMM's impermanent loss. It is `0` when the price is 50/50, so a
+    /// round trip back to even odds leaves only fee growth.
+    pub price_effect: i128,
+}
+
+/// Pure `PoolGrowth` computation shared by `polaris-market` and
+/// `polaris-perpetual`. Requires `pool_yes, pool_no > 0` and
+/// `pool_yes * pool_no` to fit in `i128`, the same bound `buy`/`sell`
+/// already need. `pool_value` is computed as `2 * q + floor(2 * r / sum)`
+/// where `product = q * sum + r`, which equals `floor(2 * product / sum)`
+/// without ever forming `2 * product` (that could overflow when `product`
+/// is close to `i128::MAX`).
+pub fn pool_growth(pool_yes: i128, pool_no: i128, initial_liquidity: i128) -> PoolGrowth {
+    let product = pool_yes * pool_no;
+    let invariant_liquidity = isqrt(product);
+    let sum = pool_yes + pool_no;
+    let q = product / sum;
+    let r = product % sum;
+    // r < sum, and 2 * q <= sum (harmonic mean <= arithmetic mean), so
+    // neither term can overflow.
+    let pool_value = 2 * q + (2 * r) / sum;
+    PoolGrowth {
+        initial_liquidity,
+        pool_yes,
+        pool_no,
+        invariant_liquidity,
+        fee_growth: invariant_liquidity - initial_liquidity,
+        pool_value,
+        price_effect: pool_value - invariant_liquidity,
+    }
+}
+
 /// Floor integer square root via Newton's method (`n` assumed >= 0).
 pub fn isqrt(n: i128) -> i128 {
     if n < 2 {
@@ -359,3 +434,36 @@ pub mod sep40 {
     // tried to construct an `OracleFeedConfig` 
 
 /* … truncated 280 chars — edit only what you need near the top … */
+
+#[cfg(test)]
+mod pool_growth_tests {
+    use super::*;
+
+    #[test]
+    fn fresh_pool_has_no_growth() {
+        let g = pool_growth(1_000, 1_000, 1_000);
+        assert_eq!(g.invariant_liquidity, 1_000);
+        assert_eq!(g.pool_value, 1_000);
+        assert_eq!(g.fee_growth, 0);
+        assert_eq!(g.price_effect, 0);
+    }
+
+    #[test]
+    fn identity_holds_and_matches_naive_formula() {
+        let g = pool_growth(1_500, 700, 1_000);
+        assert_eq!(g.pool_value, 2 * 1_500 * 700 / (1_500 + 700));
+        assert_eq!(g.pool_value, g.initial_liquidity + g.fee_growth + g.price_effect);
+        assert!(g.price_effect <= 0);
+    }
+
+    #[test]
+    fn product_near_i128_max_does_not_overflow() {
+        // `pool_yes * pool_no` fits in i128, but `2 * product` would not.
+        let a: i128 = 1 << 62;
+        let b: i128 = (1 << 63) - 1;
+        assert!(a.checked_mul(b).unwrap().checked_mul(2).is_none());
+        let g = pool_growth(a, b, 1);
+        assert!(g.pool_value > 0);
+        assert!(g.pool_value <= g.invariant_liquidity);
+    }
+}

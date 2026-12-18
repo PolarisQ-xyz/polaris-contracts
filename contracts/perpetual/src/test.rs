@@ -532,3 +532,123 @@ fn renamed_error_variants_keep_their_wire_codes() {
     assert_eq!(Error::RedstoneDecimalsOutOfRange as u32, 28);
     assert_eq!(Error::RedstoneDecimalsDriftedSinceInit as u32, 29);
 }
+
+// ---------- checkpoint ordering and future bound ----------
+
+/// $10.00 at exponent -5, matching the SEP-40 legs seeded by `setup`.
+const CHECKPOINT_PRICE: i64 = 1_000_000;
+const CHECKPOINT_EXPONENT: i16 = -5;
+
+fn checkpoint_payload(h: &Harness, feed_ts_secs: u64) -> Bytes {
+    Bytes::from_slice(&h.env, &build_payload(FEED_ID, CHECKPOINT_PRICE, CHECKPOINT_EXPONENT, feed_ts_secs * 1_000_000))
+}
+
+#[test]
+fn replayed_checkpoint_returns_stale_checkpoint() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    let payload = checkpoint_payload(&h, now);
+
+    client.record_price_checkpoint(&payload);
+    assert_eq!(client.get_market().last_price_at, now);
+
+    assert_eq!(client.try_record_price_checkpoint(&payload), Err(Ok(Error::StaleCheckpoint)));
+    let older = checkpoint_payload(&h, now - 1);
+    assert_eq!(client.try_record_price_checkpoint(&older), Err(Ok(Error::StaleCheckpoint)));
+}
+
+#[test]
+fn replayed_checkpoint_is_rejected_before_the_corroboration_reads() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    let payload = checkpoint_payload(&h, now);
+    client.record_price_checkpoint(&payload);
+
+    // Both SEP-40 legs now diverge wildly. If the replay check still ran
+    // after them this would be `OracleDivergence`; it must be the cheap
+    // `StaleCheckpoint` instead.
+    set_reflector_price_cents(&h, 5_000);
+    set_redstone_price_cents(&h, 5_000);
+    assert_eq!(client.try_record_price_checkpoint(&payload), Err(Ok(Error::StaleCheckpoint)));
+}
+
+#[test]
+fn lazer_print_future_bound_matches_sep40_skew() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+
+    let too_far = checkpoint_payload(&h, now + MAX_FUTURE_SKEW_SECS + 1);
+    assert_eq!(client.try_record_price_checkpoint(&too_far), Err(Ok(Error::FuturePrice)));
+
+    let at_bound = checkpoint_payload(&h, now + MAX_FUTURE_SKEW_SECS);
+    client.record_price_checkpoint(&at_bound);
+    assert_eq!(client.get_market().last_price_at, now + MAX_FUTURE_SKEW_SECS);
+}
+
+// ---------- init event carries the oracle wiring ----------
+
+fn init_event_oracle_fields(h: &Harness) -> (Option<u32>, Option<Address>) {
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::{IntoVal, TryFromVal, Val};
+    let init = symbol_short!("init");
+    let (_, _, data) = h
+        .env
+        .events()
+        .all()
+        .iter()
+        .find(|(contract, topics, _)| {
+            *contract == h.market_id && topics.first().map(|t| t.shallow_eq(&init.into_val(&h.env))).unwrap_or(false)
+        })
+        .expect("init event");
+    let fields: (i128, u32, u32, Address, Address, Address, Option<u32>, Option<Address>) =
+        <_ as TryFromVal<Env, Val>>::try_from_val(&h.env, &data).unwrap();
+    (fields.6, fields.7)
+}
+
+#[test]
+fn init_event_reports_configured_price_oracle() {
+    let h = setup(10_000, true);
+    assert_eq!(init_event_oracle_fields(&h), (Some(FEED_ID), Some(h.lazer_id.clone())));
+}
+
+#[test]
+fn init_event_reports_no_price_oracle() {
+    let h = setup(10_000, false);
+    assert_eq!(init_event_oracle_fields(&h), (None, None));
+}
+
+// ---------- get_pool_growth parity with polaris-market ----------
+
+#[test]
+fn get_pool_growth_matches_shared_math_and_identity() {
+    let h = setup(10_000, false);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+
+    let fresh = client.get_pool_growth();
+    assert_eq!(fresh, polaris_ctf_math::pool_growth(10_000, 10_000, 10_000));
+    assert_eq!(fresh.fee_growth, 0);
+    assert_eq!(fresh.price_effect, 0);
+
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 2_000);
+    client.buy(&user, &Prediction::Yes, &1_000, &0);
+    client.sell(&user, &Prediction::Yes, &500, &0);
+
+    let m = client.get_market();
+    let g = client.get_pool_growth();
+    assert_eq!(g, polaris_ctf_math::pool_growth(m.pool_yes, m.pool_no, m.initial_liquidity));
+    assert_eq!(g.pool_value, g.initial_liquidity + g.fee_growth + g.price_effect);
+    assert!(g.fee_growth > 0);
+    assert!(g.price_effect <= 0);
+}
+
+#[test]
+fn get_pool_growth_returns_market_not_open_after_terminate() {
+    let h = setup(10_000, false);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    client.terminate(&h.admin);
+    assert_eq!(client.try_get_pool_growth(), Err(Ok(Error::MarketNotOpen)));
+}

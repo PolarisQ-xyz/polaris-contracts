@@ -421,7 +421,7 @@ protocol math. Topics are unchanged throughout. Data is a positional tuple
 | Contract | Topics | Data |
 |---|---|---|
 | market | `init` | `(strike_price, expiry, grace_period, feed_id, base_fee_bps, min_fee_bps, initial_liquidity, admin, treasury, collateral)` |
-| perpetual | `init` | `(initial_liquidity, base_fee_bps, min_fee_bps, admin, treasury, collateral)` |
+| perpetual | `init` | `(initial_liquidity, base_fee_bps, min_fee_bps, admin, treasury, collateral, feed_id: Option<u32>, lazer_contract: Option<Address>)` (oracle wiring appended; both `None` when no price oracle is configured) |
 | both | `split, user` / `merge, user` | `(amount, total_supply)` |
 | both | `buy, user, prediction` | `(collateral_in, bonus_shares, fee_bps, pool_yes, pool_no, total_supply)` — shares received = `collateral_in + bonus_shares` |
 | both | `sell, user, prediction` | `(shares_in, collateral_out, fee_bps, pool_yes, pool_no, total_supply)` |
