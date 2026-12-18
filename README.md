@@ -890,7 +890,12 @@ redundancy.
   against a mock in isolation. Its prices are keyed by `Asset`
   (`set_price(asset, price, ts)`), so a config pointing at the wrong asset
   gets `None` — and therefore a `*PriceUnavailable` error — rather than
-  another asset's price.
+  another asset's price. Every setter requires the auth of the admin fixed
+  at construction (`MOCK_REDSTONE_ADMIN` in `scripts/deploy.sh`, defaulting
+  to the deploying identity), which must be the account `polaris-oracle`
+  signs `set_price` with. The instance above predates this and has no
+  admin: it stays open until it is redeployed and perpetuals are configured
+  against the new address.
 
 ## The perpetual contract
 
@@ -1027,9 +1032,9 @@ CI builds this profile on every push/PR so it cannot silently break.
 | `polaris-oracle-config` | 11 |
 | `polaris-smart-wallet-factory` | 9 |
 | `polaris-vault` | 13 |
-| `polaris-mock-redstone` | 3 |
-| `polaris-mock-lazer` | 1 |
-| **Total** | **114** |
+| `polaris-mock-redstone` | 6 |
+| `polaris-mock-lazer` | 5 |
+| **Total** | **132** |
 
 Current build (regenerate after any contract change — `polaris-oracle`'s
 `MARKET_WASM_HASH`/`PERPETUAL_WASM_HASH` must track whatever hash is

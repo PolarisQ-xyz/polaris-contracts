@@ -2,7 +2,7 @@
 extern crate std;
 
 use super::*;
-use polaris_mock_lazer::MockLazer;
+use polaris_mock_lazer::{MockLazer, TESTNET_NETWORK_ID};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger},
     token, Bytes, Env, IntoVal, Symbol, TryIntoVal,
@@ -130,6 +130,8 @@ struct Harness {
 fn setup() -> Harness {
     let env = Env::default();
     env.mock_all_auths();
+    // MockLazer refuses to run on any other network.
+    env.ledger().set_network_id(TESTNET_NETWORK_ID);
     env.ledger().set_timestamp(1_000_000);
 
     let admin = Address::generate(&env);
