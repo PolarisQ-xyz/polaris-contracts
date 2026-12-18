@@ -46,8 +46,13 @@ pub fn build_payload(
 pub fn fund(env: &Env, admin: &Address, to: &Address, amount: i128) -> Address {
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token_id = sac.address();
-    token::StellarAssetClient::new(env, &token_id).mint(to, &amount);
+    mint(env, &token_id, to, amount);
     token_id
+}
+
+/// Mint `amount` of an existing Stellar asset contract's token to `to`.
+pub fn mint(env: &Env, token_id: &Address, to: &Address, amount: i128) {
+    token::StellarAssetClient::new(env, token_id).mint(to, &amount);
 }
 
 /// Create a fresh funded account: a random address holding `amount` of a new
