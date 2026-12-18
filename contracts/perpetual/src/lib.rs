@@ -87,13 +87,11 @@ use polaris_ctf_math::{
     apply_fee, cpmm_out, cpmm_sell_out, effective_fee_bps as shared_effective_fee_bps,
     sep40::Sep40Client,
     to_cents, verify_oracle_corroboration, OracleCheckError, OracleFeedConfig, MAX_STALENESS_SECS,
+    MAX_TOLERANCE_BPS,
 };
 
 /// Protocol fee ceiling: 1000 bps = 10%. Same figure as `polaris-market`.
 const MAX_FEE_BPS: u32 = 1_000;
-/// Oracle corroboration tolerance ceiling: 1000 bps = 10%. Same figure and
-/// same reasoning as `polaris-market`'s `MAX_TOLERANCE_BPS`.
-const MAX_TOLERANCE_BPS: u32 = 1_000;
 /// A submitted checkpoint price must be timestamped within this many
 /// seconds of "now" — same figure and same reasoning as `polaris-market`'s
 /// `PRICE_FRESHNESS_WINDOW_SECS`, just checked against the call time
@@ -476,7 +474,7 @@ impl PolarisPerpetual {
             }
             // Fail closed at init, not at first checkpoint: an oracle with
             // no price for the configured asset can never be used.
-            if reflector_client.lastprice(oracle.reflector.asset.clone()).is_none() {
+            if reflector_client.lastprice(&oracle.reflector.asset).is_none() {
                 return Err(Error::ReflectorPriceUnavailable);
             }
 
@@ -493,7 +491,7 @@ impl PolarisPerpetual {
             if !(2..=30).contains(&redstone_decimals_at_init) {
                 return Err(Error::RedstoneDecimalsOutOfRange);
             }
-            if redstone_client.lastprice(oracle.redstone.asset.clone()).is_none() {
+            if redstone_client.lastprice(&oracle.redstone.asset).is_none() {
                 return Err(Error::RedstonePriceUnavailable);
             }
 

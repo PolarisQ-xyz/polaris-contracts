@@ -27,6 +27,12 @@ pub const BUMP_TO: u32 = 535_680;
 /// Threshold below which a persistent entry is considered due for a bump.
 pub const BUMP_THRESHOLD: u32 = 500_000;
 
+/// Oracle corroboration tolerance ceiling: 1000 bps = 10%. A tolerance at or
+/// above 10_000 bps would accept any divergence at all, silently disabling
+/// the second-oracle cross-check; 0 would reject every price outright.
+/// Shared by market, perpetual and `tools/oracle-config`.
+pub const MAX_TOLERANCE_BPS: u32 = 1_000;
+
 /// Valid `decimals` range for a SEP-40 oracle feed, derived from the
 /// conversion math in [`reflector_price_to_cents`]:
 ///
@@ -356,6 +362,180 @@ pub mod sep40 {
     // spec-driven encoder (the `stellar` CLI's JSON arg parser, and
     // `@stellar/stellar-sdk`'s `contract.Spec.funcArgsToScVals` used by
     // `polaris-oracle`) with "Missing Entry Asset" the moment anything
-    // tried to construct an `OracleFeedConfig` 
+    // tried to construct an `OracleFeedConfig` from outside Rust source.
+    #[contracttype]
+    #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+    pub enum Asset {
+        Stellar(Address),
+        Other(Symbol),
+    }
 
-/* … truncated 280 chars — edit only what you need near the top … */
+    #[contracttype(export = false)]
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct PriceData {
+        pub price: i128,
+        pub timestamp: u64,
+    }
+}
+
+/// Settle-time corroborating-oracle settings, bundled into one struct
+/// rather than four flat scalars — shared by both contracts' `initialize`,
+/// and by every SEP-40 oracle leg they corroborate against (originally
+/// Reflector-only; RedStone joined as a second, genuinely independent
+/// SEP-40 source using the exact same shape — see `contracts/market`'s
+/// README section for why one struct serves both). Required (not
+/// `Option`) at the type level here; each contract's own `initialize`
+/// decides whether *having* a given leg at all is mandatory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct OracleFeedConfig {
+    pub contract: soroban_sdk::Address,
+    /// This system is XLM-only today (see the vault's fixed-`collateral`
+    /// precedent for this same "one deliberate limitation, stated
+    /// plainly" shape). Different SEP-40 providers key XLM under
+    /// different `Asset` variants — Reflector under
+    /// `Asset::Other(symbol_short!("XLM"))`, RedStone under
+    /// `Asset::Stellar(<native XLM SAC address>)` (confirmed live against
+    /// each provider's real contract) — so the config carries the whole
+    /// variant to construct, not just a bare symbol.
+    pub asset: sep40::Asset,
+    pub max_staleness_secs: u64,
+    pub tolerance_bps: u32,
+}
+
+/// Upper bound on any leg's `max_staleness_secs` (one day). Not a tuning
+/// knob: the staleness comparison adds this to an oracle-supplied
+/// `timestamp`, so an unbounded value could overflow `u64` and trap every
+/// settle. Each contract's `initialize` rejects anything above this.
+pub const MAX_STALENESS_SECS: u64 = 86_400;
+
+/// What can go wrong verifying one corroborating oracle leg against a
+/// reference price — deliberately generic, not per-provider: the caller
+/// (each contract's `settle`/`record_price_checkpoint`) already knows
+/// which leg it just checked, so it maps this to its own typed, per-leg
+/// `Error` variant rather than this shared crate needing contract-specific
+/// error numbering.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OracleCheckError {
+    Unavailable,
+    Stale,
+    DecimalsInvalid,
+    /// The oracle's live `decimals()` no longer matches the value pinned
+    /// at `initialize()` time. Not a hardening nicety — RedStone's own
+    /// SEP-40 wrapper contract documents, on-chain, that its `decimals()`
+    /// returns the *maximum precision across every asset it has
+    /// registered*, not this asset's own precision, and can change if a
+    /// higher-precision feed is added later. Silently trusting a fresh
+    /// `decimals()` on every call would let an unrelated RedStone
+    /// admin action silently corrupt this leg's cents conversion; pinning
+    /// it at `initialize()` and failing closed on drift turns that into a
+    /// safe, detected rejection instead.
+    DecimalsChanged,
+    /// The oracle's `price.timestamp` is further in the future than
+    /// `MAX_FUTURE_SKEW_SECS` allows. Without this upper bound a
+    /// future-dated price would pass the staleness check forever (its
+    /// timestamp only ever looks "fresh"), so a compromised or buggy feed
+    /// could pin a price that never expires.
+    FutureDated,
+    Divergent,
+}
+
+/// How far ahead of `now` a corroborating oracle's `price.timestamp` may be
+/// before it's rejected as future-dated. Oracles stamp prices with their own
+/// clock, which can legitimately run slightly ahead of the ledger's; 60s is
+/// comfortably above that skew while still bounding how long a future-dated
+/// price could otherwise stay "fresh" (see `OracleCheckError::FutureDated`).
+pub const MAX_FUTURE_SKEW_SECS: u64 = 60;
+
+/// Verifies one corroborating SEP-40 oracle leg against `reference_cents`
+/// (the already-verified Lazer price) — the exact check
+/// `contracts/market`'s `settle` has always done for its Reflector leg,
+/// generalized so both contracts can run it once per configured leg
+/// (Reflector, RedStone) instead of duplicating the block per provider
+/// per contract.
+pub fn verify_oracle_corroboration(
+    env: &Env,
+    cfg: &OracleFeedConfig,
+    expected_decimals: u32,
+    now: u64,
+    reference_cents: i128,
+) -> Result<(), OracleCheckError> {
+    let client = sep40::Sep40Client::new(env, &cfg.contract);
+    let price = client.lastprice(&cfg.asset).ok_or(OracleCheckError::Unavailable)?;
+    // Saturating, not `+`: `price.timestamp` is oracle-supplied and can sit
+    // near `u64::MAX`, which would otherwise trap the whole call.
+    if price.timestamp.saturating_add(cfg.max_staleness_secs) < now {
+        return Err(OracleCheckError::Stale);
+    }
+    if price.timestamp > now + MAX_FUTURE_SKEW_SECS {
+        return Err(OracleCheckError::FutureDated);
+    }
+    let decimals = client.decimals();
+    if !(2..=30).contains(&decimals) {
+        return Err(OracleCheckError::DecimalsInvalid);
+    }
+    if decimals != expected_decimals {
+        return Err(OracleCheckError::DecimalsChanged);
+    }
+    let cents = reflector_price_to_cents(price.price, decimals);
+    let divergence = (reference_cents - cents).abs();
+    let divergence_bps: i128 = if cents == 0 {
+        10_000
+    } else {
+        (divergence * 10_000) / cents.abs()
+    };
+    if divergence_bps > cfg.tolerance_bps as i128 {
+        return Err(OracleCheckError::Divergent);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod test {
+    use super::effective_fee_bps;
+
+    const BASE: u32 = 100;
+    const MIN: u32 = 30;
+    const SEED: i128 = 1_000_000;
+
+    #[test]
+    fn fee_is_base_at_seed_supply() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, SEED), BASE);
+    }
+
+    #[test]
+    fn fee_decays_toward_min_as_supply_grows() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, 2 * SEED), 65);
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, 10 * SEED), 37);
+    }
+
+    #[test]
+    fn fee_is_base_when_supply_is_zero() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, 0), BASE);
+    }
+
+    #[test]
+    fn fee_is_base_when_supply_is_negative() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, -5), BASE);
+    }
+
+    #[test]
+    fn fee_clamps_to_base_below_seed_supply() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, SEED / 2), BASE);
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, 1), BASE);
+    }
+
+    #[test]
+    fn fee_clamps_to_min_for_huge_supply() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, i128::MAX), MIN);
+        assert_eq!(effective_fee_bps(BASE, MIN, i128::MAX, i128::MAX), MIN);
+    }
+
+    #[test]
+    fn fee_never_exceeds_u32_range() {
+        // `min > base` is a misconfiguration; the empty range collapses to
+        // `base` rather than producing an out-of-range or wrapped value.
+        assert_eq!(effective_fee_bps(MIN, BASE, SEED, SEED), MIN);
+        assert_eq!(effective_fee_bps(u32::MAX, 0, SEED, SEED), u32::MAX);
+    }
+}

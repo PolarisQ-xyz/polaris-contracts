@@ -1166,8 +1166,9 @@ What it catches before anything reaches the chain:
   `Other("XLM")`, RedStone `Stellar(<that network's native XLM SAC>)`.
 - `--contract` defaults to this repo's known deployments (Reflector on
   testnet, RedStone on mainnet).
-- `tolerance_bps` must be within `1..=10000`, `max_staleness_secs` must be
-  above zero, and `feed_id` must be non-zero.
+- `tolerance_bps` must be within `1..=1000`, `max_staleness_secs` within
+  `1..=86400` (the contracts' own limits, shared via `polaris-ctf-math`),
+  and `feed_id` must be non-zero.
 
 Its tests parse the emitted JSON with `soroban-spec-tools` (the parser the
 `stellar` CLI itself uses) against the released `initialize` signatures.
