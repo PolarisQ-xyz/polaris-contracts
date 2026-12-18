@@ -81,12 +81,21 @@ WASM_HASH="$(stellar contract upload \
   --wasm "$WASM")"
 echo "wasm hash: $WASM_HASH"
 
+# Constructor arguments, where the contract takes any. mock-redstone's admin
+# is the only account that may call its setters: it must be the account
+# polaris-oracle signs `set_price` with.
+CTOR_ARGS=()
+if [[ "$CONTRACT" == "mock-redstone" ]]; then
+  CTOR_ARGS=(-- --admin "${MOCK_REDSTONE_ADMIN:-$SOURCE}")
+fi
+
 # Deploy the contract instance.
 echo "deploying $CONTRACT..."
 CONTRACT_ID="$(stellar contract deploy \
   --network "$CLI_NETWORK" \
   --source "$SOURCE" \
-  --wasm-hash "$WASM_HASH")"
+  --wasm-hash "$WASM_HASH" \
+  ${CTOR_ARGS[@]+"${CTOR_ARGS[@]}"})"
 echo "contract id: $CONTRACT_ID"
 
 # Initialize where required.
