@@ -1,22 +1,24 @@
 # Build/test recipes for polaris-contracts.
 #
-# The build order below is not incidental: contracts/vault and
-# contracts/smart-wallet-factory read sibling contracts' compiled wasm as
-# *files* at macro-expansion time via `contractimport!`, a dependency Cargo's
-# own build graph does not know about. polaris-market must therefore be built
-# first, on its own, before anything else — including before `cargo test`.
+# The wasm must be built before `cargo test`: these test modules embed sibling
+# contracts' release wasm from target/ with `include_bytes!`, a file dependency
+# Cargo's own build graph does not know about:
+#   contracts/vault/src/test.rs                 polaris_market.wasm
+#   contracts/smart-wallet-factory/src/test.rs  polaris_smart_wallet.wasm,
+#                                               polaris_mock_lazer.wasm
+# The wasm builds themselves don't depend on each other's output.
 # That rule lives here, once; CI and the docs call these recipes.
 
 target := "wasm32v1-none"
 market := "polaris-market"
 rest := "-p polaris-mock-lazer -p polaris-mock-redstone -p polaris-smart-wallet -p polaris-smart-wallet-factory -p polaris-vault -p polaris-perpetual"
 
-# Build every contract's release wasm, in the required order.
+# Build every contract's release wasm.
 build-wasm:
     cargo build --release --target {{target}} -p {{market}}
     cargo build --release --target {{target}} {{rest}}
 
-# Build the diagnostic (release-with-logs) wasm, same ordering rule.
+# Build the diagnostic (release-with-logs) wasm.
 build-wasm-logs:
     cargo build --profile release-with-logs --target {{target}} -p {{market}}
     cargo build --profile release-with-logs --target {{target}} {{rest}}

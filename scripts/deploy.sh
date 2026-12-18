@@ -24,6 +24,11 @@ if [[ -z "$NETWORK" || -z "$CONTRACT" ]]; then
   exit 1
 fi
 
+# Check tools before any network call: a missing jq would otherwise only
+# surface after the contract is deployed, before its address is recorded.
+command -v stellar >/dev/null || { echo "error: 'stellar' CLI not found in PATH" >&2; exit 1; }
+command -v jq >/dev/null || { echo "error: 'jq' not found in PATH" >&2; exit 1; }
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEPLOYMENTS_DIR="$REPO_ROOT/deployments"
 DEPLOYMENTS_FILE="$DEPLOYMENTS_DIR/$NETWORK.json"
@@ -87,6 +92,7 @@ CONTRACT_ID="$(stellar contract deploy \
   --network "$CLI_NETWORK" \
   --source "$SOURCE" \
   --wasm-hash "$WASM_HASH")"
+# Print the ID right away so it's never lost if a later step fails.
 echo "contract id: $CONTRACT_ID"
 
 # Initialize where required.
