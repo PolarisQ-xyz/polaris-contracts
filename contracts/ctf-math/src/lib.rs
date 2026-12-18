@@ -356,6 +356,18 @@ pub mod sep40 {
     // spec-driven encoder (the `stellar` CLI's JSON arg parser, and
     // `@stellar/stellar-sdk`'s `contract.Spec.funcArgsToScVals` used by
     // `polaris-oracle`) with "Missing Entry Asset" the moment anything
-    // tried to construct an `OracleFeedConfig` 
+    // tried to construct an `OracleFeedConfig` argument.
+    #[contracttype]
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub enum Asset {
+        Stellar(Address),
+        Other(Symbol),
+    }
 
-/* … truncated 280 chars — edit only what you need near the top … */
+    #[contracttype]
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct PriceData {
+        pub price: i128,
+        pub timestamp: u64,
+    }
+}

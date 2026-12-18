@@ -2,53 +2,12 @@
 extern crate std;
 
 use super::*;
+use polaris_test_utils::{mock_sep40, register_lazer, register_sep40};
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{token, Address, Env};
 
-/// Same wire-format encoder as `polaris-market/src/test.rs` — duplicated
-/// deliberately, not extracted: this is test-only scaffolding for a mock
-/// payload format, not production logic, so there's no drift risk the
-/// shared `polaris-ctf-math` crate exists to prevent.
-fn build_payload(feed_id: u32, price: i64, exponent: i16, feed_ts_micros: u64) -> std::vec::Vec<u8> {
-    build_payload_with_feed_ts(feed_id, price, exponent, feed_ts_micros, Some(feed_ts_micros))
-}
-
-/// Same as `build_payload`, but lets the feed's own `feed_update_timestamp`
-/// property be omitted (`None`) while the payload-level timestamp stays
-/// `payload_ts_micros` — the shape that drives
-/// `record_price_checkpoint`'s `unwrap_or(verified.timestamp)` fallback.
-fn build_payload_with_feed_ts(
-    feed_id: u32,
-    price: i64,
-    exponent: i16,
-    payload_ts_micros: u64,
-    feed_ts_micros: Option<u64>,
-) -> std::vec::Vec<u8> {
-    let mut b = std::vec::Vec::new();
-    b.extend_from_slice(&2_479_346_549u32.to_le_bytes()); // magic
-    b.extend_from_slice(&payload_ts_micros.to_le_bytes());
-    b.push(3); // channel = FixedRate200ms
-    b.push(1); // num_feeds
-    b.extend_from_slice(&feed_id.to_le_bytes());
-    b.push(3); // num_properties
-    b.push(0); // property: price
-    b.extend_from_slice(&(price as u64).to_le_bytes());
-    b.push(4); // property: exponent
-    b.extend_from_slice(&(exponent as u16).to_le_bytes());
-    b.push(12); // property: feed_update_timestamp
-    match feed_ts_micros {
-        Some(ts) => {
-            b.push(1); // exists = true
-            b.extend_from_slice(&ts.to_le_bytes());
-        }
-        None => b.push(0), // exists = false
-    }
-    b
-}
-
 const FEED_ID: u32 = 100;
 const REFLECTOR_DECIMALS: u32 = 14;
-const REFLECTOR_RESOLUTION_SECS: u32 = 300;
 const REFLECTOR_MAX_STALENESS_SECS: u64 = 600;
 const REFLECTOR_TOLERANCE_BPS: u32 = 150;
 
@@ -104,9 +63,9 @@ fn setup_with_fees(initial_liquidity: i128, with_oracle: bool, base_fee_bps: u32
     let token_id = sac.address();
     let token_admin = token::StellarAssetClient::new(&env, &token_id);
 
-    let lazer_id = env.register(mock_lazer::MockLazer, ());
-    let reflector_id = env.register(mock_sep40::MockSep40, ());
-    let redstone_id = env.register(mock_sep40::MockSep40, ());
+    let lazer_id = register_lazer(&env);
+    let reflector_id = register_sep40(&env);
+    let redstone_id = register_sep40(&env);
     let market_id = env.register(PolarisPerpetual, ());
 
     token_admin.mint(&admin, &(initial_liquidity * 1000));
@@ -151,80 +110,6 @@ fn set_redstone_price_cents(h: &Harness, cents: i128) {
     client.set_price(&asset, &price, &h.env.ledger().timestamp());
 }
 
-mod mock_lazer {
-    use soroban_sdk::{contract, contractimpl, Bytes, Env};
-
-    #[contract]
-    pub struct MockLazer;
-
-    #[contractimpl]
-    impl MockLazer {
-        pub fn verify_update(_env: Env, data: Bytes) -> Bytes {
-            data
-        }
-    }
-}
-
-/// A mock of the generic SEP-40 interface — reused for both the Reflector
-/// and RedStone legs (two independent registered instances), since both
-/// real providers implement the identical interface. See
-/// `polaris-market/src/test.rs`'s identically-named module for the fuller
-/// rationale.
-mod mock_sep40 {
-    use polaris_ctf_math::sep40::{Asset, PriceData};
-    use soroban_sdk::{contract, contractimpl, symbol_short, Env, Map};
-
-    const PRICES_KEY: soroban_sdk::Symbol = symbol_short!("px");
-    const DECIMALS_KEY: soroban_sdk::Symbol = symbol_short!("dec");
-    const RESOLUTION_KEY: soroban_sdk::Symbol = symbol_short!("res");
-
-    #[contract]
-    pub struct MockSep40;
-
-    #[contractimpl]
-    impl MockSep40 {
-        /// Keyed by `asset`, like the real SEP-40 providers — a price set for
-        /// one asset is invisible to `lastprice` for any other, so a
-        /// mis-configured `OracleFeedConfig.asset` fails a test instead of
-        /// silently passing.
-        pub fn set_price(env: Env, asset: Asset, price: i128, timestamp: u64) {
-            let mut prices = Self::prices(&env);
-            prices.set(asset, (price, timestamp));
-            env.storage().instance().set(&PRICES_KEY, &prices);
-        }
-
-        /// Clears every asset's price — the mock is a single shared instance,
-        /// so "no price yet" is a whole-contract state, not a per-asset one.
-        pub fn set_none(env: Env) {
-            env.storage().instance().remove(&PRICES_KEY);
-        }
-
-        pub fn set_decimals(env: Env, decimals: u32) {
-            env.storage().instance().set(&DECIMALS_KEY, &decimals);
-        }
-
-        pub fn set_resolution(env: Env, resolution: u32) {
-            env.storage().instance().set(&RESOLUTION_KEY, &resolution);
-        }
-
-        pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
-            Self::prices(&env).get(asset).map(|(price, timestamp)| PriceData { price, timestamp })
-        }
-
-        pub fn decimals(env: Env) -> u32 {
-            env.storage().instance().get(&DECIMALS_KEY).unwrap_or(super::REFLECTOR_DECIMALS)
-        }
-
-        pub fn resolution(env: Env) -> u32 {
-            env.storage().instance().get(&RESOLUTION_KEY).unwrap_or(super::REFLECTOR_RESOLUTION_SECS)
-        }
-
-        fn prices(env: &Env) -> Map<Asset, (i128, u64)> {
-            env.storage().instance().get(&PRICES_KEY).unwrap_or_else(|| Map::new(env))
-        }
-    }
-}
-
 fn assert_solvent(h: &Harness) {
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
     let m = client.get_market();
@@ -266,9 +151,9 @@ fn init_rejects_an_oversize_staleness_window_on_either_leg() {
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token_id = sac.address();
     token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000_000);
-    let lazer_id = env.register(mock_lazer::MockLazer, ());
-    let reflector_id = env.register(mock_sep40::MockSep40, ());
-    let redstone_id = env.register(mock_sep40::MockSep40, ());
+    let lazer_id = register_lazer(&env);
+    let reflector_id = register_sep40(&env);
+    let redstone_id = register_sep40(&env);
 
     let mut wide_reflector = default_price_oracle(&env, &lazer_id, &reflector_id, &redstone_id);
     wide_reflector.reflector.max_staleness_secs = MAX_STALENESS_SECS + 1;

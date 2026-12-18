@@ -27,13 +27,13 @@ fuzz_target!(|data: &[u8]| {
     let input = &buf[..data.len()];
 
     // Primary parse with the same library the contract uses.
-    let core_result: Result<ClientDataJson, _> = from_slice(input);
+    let core_result: Result<(ClientDataJson, usize), _> = from_slice(input);
 
     // Reference parse with serde_json.
     let ref_result: Result<ClientDataJson, _> = serde_json::from_slice(input);
 
     match (core_result, ref_result) {
-        (Ok(core), Ok(reference)) => {
+        (Ok((core, _)), Ok(reference)) => {
             // Both parsers accepted: fields must agree.
             assert_eq!(core.ty, reference.ty);
             assert_eq!(core.challenge, reference.challenge);

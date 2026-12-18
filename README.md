@@ -1002,6 +1002,29 @@ build time — a dependency Cargo's own graph doesn't know about (see "The
 capital-efficiency vault" above). That's why `cargo test --workspace` alone
 fails on a fresh clone; use `just test`.
 
+### Fuzzing
+
+`fuzz/` is a standalone [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)
+crate, separate from the root workspace. It needs a nightly toolchain:
+
+```sh
+rustup toolchain install nightly
+cargo install cargo-fuzz
+cd fuzz
+cargo +nightly fuzz build
+cargo +nightly fuzz run base64_url_encode -- -max_total_time=30
+cargo +nightly fuzz run client_data_json -- -max_total_time=30
+```
+
+- `base64_url_encode` checks the smart wallet's base64url encoder against the
+  `base64` crate. It fails within seconds until the `encoded_len` padding bug
+  (#207) is fixed.
+- `client_data_json` checks `serde-json-core` (the parser the wallet uses)
+  against `serde_json`.
+
+A failing input is saved under `fuzz/artifacts/<target>/`; pass its path to
+`cargo +nightly fuzz run <target>` to reproduce it.
+
 ### Diagnostic builds (`release-with-logs`)
 
 `Cargo.toml` also defines a `release-with-logs` profile: it inherits
