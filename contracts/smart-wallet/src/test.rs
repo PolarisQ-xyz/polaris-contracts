@@ -790,6 +790,30 @@ fn init_rejects_non_uncompressed_public_key_prefix() {
 }
 
 #[test]
+fn init_event_carries_origin_and_public_key() {
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::{Symbol, TryIntoVal};
+
+    let env = Env::default();
+    let contract_id = env.register(SmartWallet, ());
+    let client = SmartWalletClient::new(&env, &contract_id);
+
+    let (pk, _payload, _signature) = known_good_vector(&env);
+    client.init(&pk, &origin(&env));
+
+    let events = env.events().all();
+    let (contract, topics, data) = events.last().expect("init must emit an event");
+    assert_eq!(contract, contract_id);
+    assert_eq!(topics.len(), 1);
+    let topic0: Symbol = topics.get(0).unwrap().try_into_val(&env).unwrap();
+    assert_eq!(topic0, symbol_short!("init"));
+    let (emitted_origin, emitted_pk): (Bytes, BytesN<65>) =
+        data.try_into_val(&env).unwrap();
+    assert_eq!(emitted_origin, origin(&env));
+    assert_eq!(emitted_pk, pk);
+}
+
+#[test]
 fn init_then_valid_assertion_passes_check_auth() {
     let env = Env::default();
     let contract_id = env.register(SmartWallet, ());

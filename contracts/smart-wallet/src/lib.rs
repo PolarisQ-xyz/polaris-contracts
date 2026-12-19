@@ -212,7 +212,8 @@ impl SmartWallet {
             .instance()
             .set(&STORAGE_KEY_RP_ID_HASH, &rp_id_hash);
         touch(&env);
-        env.events().publish((symbol_short!("init"),), origin);
+        env.events()
+            .publish((symbol_short!("init"),), (origin, public_key));
         Ok(())
     }
 
