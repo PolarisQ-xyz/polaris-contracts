@@ -672,7 +672,7 @@ impl PolarisMarket {
         }
         // Fail closed at init, not at first settle: an oracle that has no
         // price for the configured asset can never settle this market.
-        if reflector_client.lastprice(reflector.asset.clone()).is_none() {
+        if reflector_client.lastprice(&reflector.asset).is_none() {
             return Err(Error::ReflectorPriceUnavailable);
         }
 
@@ -687,7 +687,7 @@ impl PolarisMarket {
                 return Err(Error::InvalidRedstoneConfig);
             }
             let redstone_decimals_at_init = redstone_client.decimals();
-            if redstone_client.lastprice(cfg.asset.clone()).is_none() {
+            if redstone_client.lastprice(&cfg.asset).is_none() {
                 return Err(Error::RedstonePriceUnavailable);
             }
             if !(2..=30).contains(&redstone_decimals_at_init) {
