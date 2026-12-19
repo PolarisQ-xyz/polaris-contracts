@@ -10,7 +10,7 @@
 
 Complete this section if your change touches `contracts/*/src/lib.rs` (or any
 code that moves balances, share accounting, or signature verification). See
-the [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md) guide before ticking each item.
+the [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md#funds-critical-changes) guide before ticking each item.
 
 - [ ] **Solvency asserted for multi-holder flows** — the invariant
   `collateral_token.balance(contract) == contract.total_supply` holds under
