@@ -23,24 +23,24 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 6 | `InvalidFeedId` | Pyth Lazer feed id invalid | `initialize` | "Invalid price feed." |
 | 7 | `InvalidFeeBps` | Fee above `MAX_FEE_BPS` | `initialize` | "Fee is too high." |
 | 8 | `InvalidLiquidity` | Initial liquidity invalid | `initialize` | "Invalid initial liquidity." |
-| 9 | `MarketSettledOrCancelled` | Market is not in `Open` status | `split`, `merge`, `buy`, `sell`, `transfer`, `get_price`, `get_fee`, `get_pool_growth` | "This market is no longer open." |
+| 9 | `MarketSettledOrCancelled` | Market is not in `Open` status | `split`, `merge`, `buy`, `sell`, `get_price`, `get_fee`, `get_pool_growth` | "This market is no longer open." |
 | 10 | `MarketExpiredAwaitingSettlement` | Trading window has closed | `buy`, `sell` | "Trading has closed for this market." |
-| 11 | `InvalidAmount` | Amount is zero or otherwise invalid | `split`, `merge`, `buy`, `sell`, `transfer`, `redeem` | "Enter a valid amount." |
-| 12 | `InsufficientBalance` | Caller lacks the shares/collateral | `merge`, `sell`, `transfer`, `redeem` | "Insufficient balance." |
+| 11 | `InvalidAmount` | Amount is zero or otherwise invalid | `split`, `merge`, `buy`, `sell`, `transfer` | "Enter a valid amount." |
+| 12 | `InsufficientBalance` | Caller lacks the shares/collateral | `merge`, `sell`, `transfer` | "Insufficient balance." |
 | 13 | `SlippageExceeded` | Trade output below `min_out` | `buy`, `sell` | "Price moved — slippage limit exceeded." |
-| 14 | `ExpiryNotReached` | `settle` called before expiry | `settle` | "Market has not expired yet." |
-| 15 | `InvalidPayload` | Malformed oracle update payload | `settle` | "Invalid price update." |
-| 16 | `FeedNotFound` | Feed id not present in update | `settle` | "Price feed not found in update." |
-| 17 | `StalePrice` | Price older than freshness window | `settle` | "Price update is stale." |
-| 18 | `FuturePrice` | Price timestamped in the future | `settle` | "Price update timestamp is invalid." |
+| 14 | `ExpiryNotReached` | Settlement attempted before expiry | `settle`, `settle_via_reflector`, `preview_settlement`, `preview_settlement_via_reflector` | "Market has not expired yet." |
+| 15 | `InvalidPayload` | Malformed oracle update payload | `settle`, `preview_settlement` | "Invalid price update." |
+| 16 | `FeedNotFound` | Feed id not present in update | `settle`, `preview_settlement` | "Price feed not found in update." |
+| 17 | `StalePrice` | Price older than freshness window | `settle`, `settle_via_reflector`, `preview_settlement`, `preview_settlement_via_reflector` | "Price update is stale." |
+| 18 | `FuturePrice` | Price timestamped in the future | `settle`, `settle_via_reflector`, `preview_settlement`, `preview_settlement_via_reflector` | "Price update timestamp is invalid." |
 | 19 | `GracePeriodNotElapsed` | `cancel` before `expiry + grace` | `cancel` | "Grace period has not elapsed." |
-| 20 | `AlreadyFinalized` | Market already resolved/cancelled | `settle`, `cancel` | "Market is already finalized." |
+| 20 | `AlreadyFinalized` | Market already resolved/cancelled | `settle`, `settle_via_reflector`, `preview_settlement`, `preview_settlement_via_reflector`, `cancel` | "Market is already finalized." |
 | 21 | `NotFinalized` | Market not yet resolved/cancelled | `redeem` | "Market is not finalized yet." |
-| 22 | `NothingToRedeem` | Caller holds no winning shares | `redeem` | "Nothing to redeem." |
+| 22 | `NothingToRedeem` | Nothing to pay out: no winning shares on a resolved market, or fewer than 2 shares total on a cancelled market (`(yes + no) / 2 == 0`, e.g. a single unpaired share) | `redeem` | "Nothing to redeem." |
 | 23 | `PoolDepthExceeded` | Trade would drain an AMM reserve | `buy`, `sell` | "Trade is too large for the current pool." |
 | 24 | `ReflectorPriceUnavailable` | Reflector returned no price | `settle` | "Secondary oracle price unavailable." |
 | 25 | `ReflectorPriceStale` | Reflector price too old | `settle` | "Secondary oracle price is stale." |
-| 26 | `ReflectorDecimalsOutOfRange` | Reflector decimals out of range | `settle` | "Secondary oracle misconfigured." |
+| 26 | `ReflectorDecimalsOutOfRange` | Reflector decimals out of range | `initialize`, `settle`, `preview_settlement` | "Secondary oracle misconfigured." |
 | 27 | `OracleDivergence` | Lazer and secondary oracle disagree | `settle` | "Oracles disagree — settlement rejected." |
 | 28 | `InvalidReflectorConfig` | Reflector config invalid at init | `initialize` | "Invalid secondary oracle config." |
 | 29 | `ReflectorDecimalsDriftedSinceInit` | Reflector decimals changed since init | `settle` | "Secondary oracle changed — settlement rejected." |

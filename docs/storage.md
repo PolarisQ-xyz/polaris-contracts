@@ -2,7 +2,7 @@
 
 This document is the single source of truth for every Soroban storage key used
 by Polaris contracts: which storage class it lives in (instance vs.
-phemeral vs. persistent), its value type, and its TTL bump policy. It also
+ephemeral vs. persistent), its value type, and its TTL bump policy. It also
 records the rules that must be followed when changing storage.
 
 If you add, remove, or change a key, update this file in the same PR. See the
@@ -41,8 +41,8 @@ contract will fail to read its own state after upgrade.
 Rules:
 
 1. Never add, remove, reorder, or rename fields on a struct that is stored in
-   instance or persistent storage (e.g. `Market`, `Config`, `ReflectorConfig`,
-   `RedstoneConfig`).
+   instance or persistent storage (e.g. market's `Market`, `RedstoneOracle`; perpetual's `Perpetual`,
+   `PriceOracleConfig`; the shared `OracleFeedConfig` embedded in them).
 2. To add a field, introduce a **new storage key** holding the new value, and
    read it with a default when absent. This is why `DataKey::Paused` is its own
    key rather than a `Market` field.
@@ -51,83 +51,84 @@ Rules:
 
 ### The `Option<CustomStruct>` gotcha
 
-Soroban's `#[contracttype]` encoding of `Option<T>` for a custom struct `T` is
-not stable across SDK versions in the way a plain struct is. Storing
-`Option<ReflectorConfig>` / `Option<RedstoneConfig>` inline inside `Market`
-would couple the market's deserialization to that encoding. Instead these live
-under their own `DataKey` variants (`DataKey::Reflector`, `DataKey::Redstone`,
-`DataKey::PriceOracle`) and are read as `Option` at the call site. Do not move
-them back into `Market`.
+Soroban's `#[contracttype]` struct-field conversion cannot handle
+`Option<CustomStruct>` fields (see the comment on perpetual's
+`DataKey::PriceOracle`). Optional oracle configs therefore live under their own
+`DataKey` variants (market's `DataKey::Redstone` holding a `RedstoneOracle`,
+perpetual's `DataKey::PriceOracle` holding a `PriceOracleConfig`) and are read
+with instance storage's `get()`, which returns `Option<T>`; a missing key means
+"not configured". Do not move them back into the parent struct. The mandatory
+Reflector config (`OracleFeedConfig`) is a plain, non-optional field of
+`Market` / `PriceOracleConfig`, not its own key.
 
 ## polaris-market (`contracts/market`)
 
-Storage key enum: `DataKey`.
+Storage key enum: `DataKey` (`contracts/market/src/lib.rs`). Instance writes are
+followed by `touch` (instance bump); persistent writes bump the written key.
 
-| Key                          | Class      | Value type              | Notes / TTL |
-| ---------------------------- | ---------- | ----------------------- | ----------- |
-| `DataKey::Market`            | instance   | `Market`                | Bumped with instance. **Never change `Market`'s shape.** |
-| `DataKey::Config`            | instance   | `Config`                | Bumped with instance. |
-| `DataKey::Paused`            | instance   | `bool`                  | Deliberately its own key, not a `Market` field, for upgrade compatibility. |
-| `DataKey::Reflector`         | instance   | `Option<ReflectorConfig>` | Own key due to the `Option<CustomStruct>` gotcha. |
-| `DataKey::Redstone`          | instance   | `Option<RedstoneConfig>`  | Own key due to the `Option<CustomStruct>` gotcha. |
-| `DataKey::PriceOracle`       | instance   | `Option<Address>`       | Own key due to the `Option<CustomStruct>` gotcha. |
-| `DataKey::Balance(Address)`   | persistent | `i128`                  | Per-holder share balance. Bumped on every write. |
-| `DataKey::YesReserve`         | instance   | `i128`                  | AMM YES reserve. |
-| `DataKey::NoReserve`          | instance   | `i128`                  | AMM NO reserve. |
+| Key                             | Class      | Value type       | Written by | Notes / TTL |
+| ------------------------------- | ---------- | ---------------- | ---------- | ----------- |
+| `DataKey::Market`               | instance   | `Market`         | `initialize`, `split`, `merge`, `buy`, `sell`, `settle`, `settle_via_reflector`, `cancel`, `redeem`, `accept_admin` | Holds all config (admin, oracle feeds incl. `reflector: OracleFeedConfig`, fees, expiry), status and AMM reserves (`pool_yes`/`pool_no`). **Never change `Market`'s shape.** |
+| `DataKey::Balance(Prediction, Address)` | persistent | `i128` | `split`, `merge`, `buy`, `sell`, `transfer`, `cancel` (treasury sweep), `redeem` | Per-holder YES/NO share balance. Removed when set to `0`; bumped on every non-zero write. |
+| `DataKey::Redstone`             | instance   | `RedstoneOracle` | `initialize` (only if a Redstone oracle is supplied) | Optional; own key due to the `Option<CustomStruct>` gotcha. |
+| `DataKey::Paused`               | instance   | `bool`           | `pause`, `unpause` | Absent means not paused. Own key for upgrade compatibility. |
+| `DataKey::PendingAdmin`         | instance   | `Address`        | `propose_admin` (set), `accept_admin` (removed) | Present only between a proposal and its acceptance. |
 
 ## polaris-perpetual (`contracts/perpetual`)
 
-Storage key enum: `DataKey`.
+Storage key enum: `DataKey` (`contracts/perpetual/src/lib.rs`).
 
-| Key                          | Class      | Value type              | Notes / TTL |
-| ---------------------------- | ---------- | ----------------------- | ----------- |
-| `DataKey::Config`            | instance   | `Config`                | Bumped with instance. **Never change `Config`'s shape.** |
-| `DataKey::Paused`            | instance   | `bool`                  | Own key, same rationale as market. |
-| `DataKey::Reflector`         | instance   | `Option<ReflectorConfig>` | Own key due to the `Option<CustomStruct>` gotcha. |
-| `DataKey::Redstone`          | instance   | `Option<RedstoneConfig>`  | Own key due to the `Option<CustomStruct>` gotcha. |
-| `DataKey::PriceOracle`       | instance   | `Option<Address>`       | Own key due to the `Option<CustomStruct>` gotcha. |
-| `DataKey::Position(Address)` | persistent | `Position`              | Per-trader position. Bumped on every write. |
-| `DataKey::Balance(Address)`  | persistent | `i128`                  | Per-holder collateral balance. Bumped on every write. |
+| Key                             | Class      | Value type          | Written by | Notes / TTL |
+| ------------------------------- | ---------- | ------------------- | ---------- | ----------- |
+| `DataKey::Market`               | instance   | `Perpetual`         | `initialize`, `set_fee_curve`, `split`, `merge`, `buy`, `sell`, `record_price_checkpoint`, `terminate`, `redeem` | Config, status, reserves and last checkpoint price. **Never change `Perpetual`'s shape.** |
+| `DataKey::Balance(Prediction, Address)` | persistent | `i128` | `split`, `merge`, `buy`, `sell`, `transfer`, `terminate` (treasury sweep), `redeem` | Per-holder YES/NO share balance. Removed when set to `0`; bumped on every non-zero write. |
+| `DataKey::PriceOracle`          | instance   | `PriceOracleConfig` | `initialize` (only if a price oracle is supplied) | Optional; own key due to the `Option<CustomStruct>` gotcha. |
+| `DataKey::Paused`               | instance   | `bool`              | `pause`, `unpause` | Absent means not paused. |
 
 ## polaris-vault (`contracts/vault`)
 
-Storage keys are `Symbol`s (via `symbol_short!`).
+Storage keys are `Symbol`s (via `symbol_short!`). All are instance storage;
+there is no per-holder state.
 
-| Key (Symbol)   | Class      | Value type | Notes / TTL |
-| -------------- | ---------- | ---------- | ----------- |
-| `ADMIN`        | instance   | `Address`  | Bumped with instance. |
-| `TOKEN`        | instance   | `Address`  | Underlying token. |
-| `TOTAL`        | instance   | `i128`     | Total shares outstanding. |
-| `BALANCE`      | persistent | `i128`     | Per-holder share balance, keyed by `(BALANCE, Address)`. Bumped on every write. |
+| Key (Symbol) | Constant                      | Class    | Value type     | Notes / TTL |
+| ------------ | ----------------------------- | -------- | -------------- | ----------- |
+| `admin`      | `STORAGE_KEY_ADMIN`           | instance | `Address`      | Set by `initialize`, replaced by `accept_admin`. |
+| `token`      | `STORAGE_KEY_TOKEN`           | instance | `Address`      | Underlying token, set by `initialize`. |
+| `balance`    | `STORAGE_KEY_BALANCE`         | instance | `i128`         | Single vault-wide balance (not per holder); `deposit` adds, `withdraw` subtracts. |
+| `total`      | `STORAGE_KEY_TOTAL_DEPOSITED` | instance | `i128`         | Cumulative total ever deposited; only `deposit` increases it. |
+| `pending`    | `STORAGE_KEY_PENDING_ADMIN`   | instance | `PendingAdmin` | Set by `propose_admin`; removed by `accept_admin` / `cancel_admin_proposal` or on expiry. |
+| `markets`    | `STORAGE_KEY_MARKETS`         | instance | `market_id -> ()` | Declared for `seed_market` bookkeeping; not written by any entrypoint yet. |
 
 ## polaris-smart-wallet (`contracts/smart-wallet`)
 
-Storage keys are `Symbol`s (via `symbol_short!`).
+Storage keys are `Symbol`s (via `symbol_short!`). All are written once by `init`.
 
-| Key (Symbol)   | Class      | Value type | Notes / TTL |
-| -------------- | ---------- | ---------- | ----------- |
-| `OWNER`        | instance   | `Address`  | Wallet owner. Bumped with instance. |
-| `SIGNERS`      | instance   | `Vec<Address>` | Authorized signers. |
-| `THRESHOLD`    | instance   | `u32`      | Required signatures. |
-| `NONCE`        | instance   | `u64`      | Replay-protection nonce. |
+| Key (Symbol) | Constant                 | Class    | Value type    | Notes / TTL |
+| ------------ | ------------------------ | -------- | ------------- | ----------- |
+| `pk`         | `STORAGE_KEY_PK`         | instance | `BytesN<65>`  | Uncompressed secp256r1 passkey public key. |
+| `origin`     | `STORAGE_KEY_ORIGIN`     | instance | `Bytes`       | WebAuthn origin. |
+| `rpidhash`   | `STORAGE_KEY_RP_ID_HASH` | instance | `BytesN<32>`  | SHA-256 of the relying-party id. |
 
 ## polaris-smart-wallet-factory (`contracts/smart-wallet-factory`)
 
-Storage keys are `Symbol`s (via `symbol_short!`).
+Storage keys are `Symbol`s (via `symbol_short!`). All are written once by
+`initialize`. There is no deployment counter.
 
-| Key (Symbol)   | Class      | Value type | Notes / TTL |
-| -------------- | ---------- | ---------- | ----------- |
-| `WASM`         | instance   | `Bytes`    | Wallet wasm hash used for deploys. Bumped with instance. |
-| `COUNT`        | instance   | `u32`      | Number of wallets deployed. |
+| Key (Symbol) | Constant                 | Class    | Value type   | Notes / TTL |
+| ------------ | ------------------------ | -------- | ------------ | ----------- |
+| `wasm`       | `STORAGE_KEY_WASM_HASH`  | instance | `BytesN<32>` | Wallet wasm hash used by `deploy`. |
+| `origin`     | `STORAGE_KEY_ORIGIN`     | instance | `Bytes`      | WebAuthn origin passed to each deployed wallet. |
+| `admin`      | `STORAGE_KEY_ADMIN`      | instance | `Address`    | Factory admin. |
 
 ## Archival and restore planning
 
 The persistent keys above are the ones that can be archived and must be
 restored before they can be read again:
 
-- `market`: `DataKey::Balance(Address)`
-- `perpetual`: `DataKey::Position(Address)`, `DataKey::Balance(Address)`
-- `vault`: `(BALANCE, Address)`
+- `market`: `DataKey::Balance(Prediction, Address)`
+- `perpetual`: `DataKey::Balance(Prediction, Address)`
+
+Vault, smart-wallet and factory use instance storage only.
 
 Instance storage is bumped together with the contract instance entry; if the
 instance is archived, restoring the instance restores all instance keys.
