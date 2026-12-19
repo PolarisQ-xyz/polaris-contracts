@@ -1329,17 +1329,22 @@ impl PolarisMarket {
             }
         };
 
-        if payout <= 0 {
+        // A caller with no shares at all is an error. A caller holding only
+        // losing shares succeeds with payout 0: their balances are cleared
+        // above and must persist, which an error would roll back.
+        if by == 0 && bn == 0 {
             return Err(Error::NothingToRedeem);
         }
 
-        token::Client::new(&env, &m.collateral).transfer(
-            &env.current_contract_address(),
-            &user,
-            &payout,
-        );
-        m.total_supply -= payout;
-        save_market(&env, &m);
+        if payout > 0 {
+            token::Client::new(&env, &m.collateral).transfer(
+                &env.current_contract_address(),
+                &user,
+                &payout,
+            );
+            m.total_supply -= payout;
+            save_market(&env, &m);
+        }
         env.events()
             .publish((symbol_short!("redeem"), user), (payout, by, bn, m.total_supply));
         Ok(payout)
