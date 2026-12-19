@@ -954,6 +954,73 @@ fn buy_after_expiry_rejected() {
     assert_eq!(res, Err(Ok(Error::MarketExpiredAwaitingSettlement)));
 }
 
+// ---------- preview_buy / preview_sell ----------
+
+#[test]
+fn preview_buy_matches_buy_and_changes_no_state() {
+    let h = setup(1_000_000, 10_000);
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 5_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+
+    let before = client.get_market();
+    let preview = client.preview_buy(&Prediction::Yes, &1_000);
+    assert_eq!(client.get_market(), before);
+    assert_eq!(client.get_position(&user), (0, 0));
+
+    let returned = client.buy(&user, &Prediction::Yes, &1_000, &0);
+    assert_eq!(preview, returned);
+    assert_solvent(&h);
+}
+
+#[test]
+fn preview_sell_matches_sell_and_changes_no_state() {
+    let h = setup(1_000_000, 10_000);
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 5_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+
+    let shares = client.buy(&user, &Prediction::Yes, &1_000, &0);
+    let before = client.get_market();
+    let preview = client.preview_sell(&Prediction::Yes, &shares);
+    assert_eq!(client.get_market(), before);
+    assert_eq!(client.get_position(&user), (shares, 0));
+
+    let returned = client.sell(&user, &Prediction::Yes, &shares, &0);
+    assert_eq!(preview, returned);
+    assert_solvent(&h);
+}
+
+#[test]
+fn preview_rejects_what_buy_and_sell_reject() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+
+    assert_eq!(client.try_preview_buy(&Prediction::Yes, &0), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(client.try_preview_sell(&Prediction::Yes, &0), Err(Ok(Error::InvalidAmount)));
+
+    let collateral = collateral_for_amount_out(&h, 10_000, 10_000, 5_000);
+    assert_eq!(
+        client.try_preview_buy(&Prediction::Yes, &collateral),
+        Err(Ok(Error::PoolDepthExceeded))
+    );
+
+    client.pause();
+    assert_eq!(client.try_preview_buy(&Prediction::Yes, &1_000), Err(Ok(Error::Paused)));
+    assert_eq!(client.try_preview_sell(&Prediction::Yes, &1_000), Err(Ok(Error::Paused)));
+    client.unpause();
+
+    h.env.ledger().set_timestamp(h.expiry);
+    assert_eq!(
+        client.try_preview_buy(&Prediction::Yes, &1_000),
+        Err(Ok(Error::MarketExpiredAwaitingSettlement))
+    );
+    assert_eq!(
+        client.try_preview_sell(&Prediction::Yes, &1_000),
+        Err(Ok(Error::MarketExpiredAwaitingSettlement))
+    );
+}
+
 // ---------- transfer ----------
 
 #[test]

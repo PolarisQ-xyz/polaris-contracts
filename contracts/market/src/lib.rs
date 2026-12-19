@@ -523,6 +523,53 @@ fn set_reserve(m: &mut Market, side: Prediction, new_value: i128) {
     }
 }
 
+/// Guards shared by `buy`/`sell` and their `preview_*` twins: the market must
+/// be open, before expiry, and `amount` must be positive.
+fn check_tradable(env: &Env, m: &Market, amount: i128) -> Result<(), Error> {
+    if m.status != MarketStatus::Open {
+        return Err(Error::MarketSettledOrCancelled);
+    }
+    if env.ledger().timestamp() >= m.expiry {
+        return Err(Error::MarketExpiredAwaitingSettlement);
+    }
+    if amount <= 0 {
+        return Err(Error::InvalidAmount);
+    }
+    Ok(())
+}
+
+/// Swap bonus `amount_out` for splitting `collateral_amount` and selling the
+/// unwanted side into `prediction`, after the single-trade depth cap.
+///
+/// The depth cap is not just a slippage nicety: cpmm_out's integer floor
+/// division lets a large enough trade against a shallow pool claim nearly the
+/// whole reserve — a 10.1 XLM buy against a 10_000-stroop seeded pool once
+/// drained it from 10_000 down to 1 in this build's own test suite.
+/// `min_shares_out` doesn't catch this (the caller can set it to 0, and did,
+/// by default); the contract needs its own floor.
+fn quote_buy_out(m: &Market, prediction: Prediction, collateral_amount: i128) -> Result<i128, Error> {
+    let (reserve_in, reserve_out) = reserves(m, prediction.other());
+    let effective_in = apply_fee(collateral_amount, effective_fee_bps(m));
+    let amount_out = cpmm_out(reserve_in, reserve_out, effective_in);
+    if amount_out * 2 >= reserve_out {
+        return Err(Error::PoolDepthExceeded);
+    }
+    Ok(amount_out)
+}
+
+/// Collateral paid out for selling `shares_in` of `prediction`, after the
+/// same depth cap as `quote_buy_out`, applied to the opposite side's pool —
+/// the one this trade only ever *decreases*.
+fn quote_sell_out(m: &Market, prediction: Prediction, shares_in: i128) -> Result<i128, Error> {
+    let (reserve_in, reserve_out) = reserves(m, prediction);
+    let effective_in = apply_fee(shares_in, effective_fee_bps(m));
+    let collateral_out = cpmm_sell_out(reserve_in, reserve_out, effective_in);
+    if collateral_out * 2 >= reserve_out {
+        return Err(Error::PoolDepthExceeded);
+    }
+    Ok(collateral_out)
+}
+
 // Event payloads. Topic names are the snake_cased struct names and data is a
 // positional tuple (`data_format = "vec"`), so the wire shape is unchanged and
 // still matches the README's "Event schema" table — indexers see no difference.
@@ -968,34 +1015,15 @@ impl PolarisMarket {
             return Err(Error::Paused);
         }
         let mut m = load_market(&env)?;
-        if m.status != MarketStatus::Open {
-            return Err(Error::MarketSettledOrCancelled);
-        }
-        if env.ledger().timestamp() >= m.expiry {
-            return Err(Error::MarketExpiredAwaitingSettlement);
-        }
-        if collateral_amount <= 0 {
-            return Err(Error::InvalidAmount);
+        check_tradable(&env, &m, collateral_amount)?;
+        let amount_out = quote_buy_out(&m, prediction, collateral_amount)?;
+        if amount_out < min_shares_out {
+            return Err(Error::SlippageExceeded);
         }
 
         let unwanted = prediction.other();
         let (reserve_in, reserve_out) = reserves(&m, unwanted);
         let fee_bps = effective_fee_bps(&m);
-        let effective_in = apply_fee(collateral_amount, fee_bps);
-        let amount_out = cpmm_out(reserve_in, reserve_out, effective_in);
-        // Cap single-trade impact to half the reserve being drawn from. Not
-        // just a slippage nicety: cpmm_out's integer floor division lets a
-        // large enough trade against a shallow pool claim nearly the whole
-        // reserve — a 10.1 XLM buy against a 10_000-stroop seeded pool once
-        // drained it from 10_000 down to 1 in this build's own test suite.
-        // `min_shares_out` doesn't catch this (the caller can set it to 0,
-        // and did, by default); the contract needs its own floor.
-        if amount_out * 2 >= reserve_out {
-            return Err(Error::PoolDepthExceeded);
-        }
-        if amount_out < min_shares_out {
-            return Err(Error::SlippageExceeded);
-        }
 
         token::Client::new(&env, &m.collateral).transfer(
             &user,
@@ -1044,34 +1072,19 @@ impl PolarisMarket {
             return Err(Error::Paused);
         }
         let mut m = load_market(&env)?;
-        if m.status != MarketStatus::Open {
-            return Err(Error::MarketSettledOrCancelled);
-        }
-        if env.ledger().timestamp() >= m.expiry {
-            return Err(Error::MarketExpiredAwaitingSettlement);
-        }
-        if shares_in <= 0 {
-            return Err(Error::InvalidAmount);
-        }
+        check_tradable(&env, &m, shares_in)?;
         if balance_of(&env, prediction, &user) < shares_in {
             return Err(Error::InsufficientBalance);
+        }
+
+        let collateral_out = quote_sell_out(&m, prediction, shares_in)?;
+        if collateral_out <= 0 || collateral_out < min_collateral_out {
+            return Err(Error::SlippageExceeded);
         }
 
         let opposite = prediction.other();
         let (reserve_in, reserve_out) = reserves(&m, prediction);
         let fee_bps = effective_fee_bps(&m);
-        let effective_in = apply_fee(shares_in, fee_bps);
-        let collateral_out = cpmm_sell_out(reserve_in, reserve_out, effective_in);
-        // Same reserve-depth cap as `buy`, against the same reserve
-        // (`reserve_out`, the opposite side's pool — the one this trade only
-        // ever *decreases*, unlike `reserve_in` which is inflated by
-        // `shares_in` first and so has more headroom).
-        if collateral_out * 2 >= reserve_out {
-            return Err(Error::PoolDepthExceeded);
-        }
-        if collateral_out <= 0 || collateral_out < min_collateral_out {
-            return Err(Error::SlippageExceeded);
-        }
 
         debit(&env, prediction, &user, shares_in)?;
         set_reserve(&mut m, prediction, reserve_in + shares_in - collateral_out);
@@ -1097,6 +1110,38 @@ impl PolarisMarket {
         }
         .publish(&env);
         Ok(collateral_out)
+    }
+
+    /// Read-only: the value `buy(_, prediction, collateral_amount, _)` would
+    /// return right now — `collateral_amount` plus the swap bonus — or the
+    /// same error it would fail with (paused, not open, expired, non-positive
+    /// amount, pool depth). No auth, no state change. Frontends can use this
+    /// instead of reimplementing the CPMM/fee math.
+    ///
+    /// Excludes `buy`'s `min_shares_out` slippage check, which is caller input.
+    pub fn preview_buy(env: Env, prediction: Prediction, collateral_amount: i128) -> Result<i128, Error> {
+        if is_paused(&env) {
+            return Err(Error::Paused);
+        }
+        let m = load_market(&env)?;
+        check_tradable(&env, &m, collateral_amount)?;
+        let amount_out = quote_buy_out(&m, prediction, collateral_amount)?;
+        Ok(collateral_amount + amount_out)
+    }
+
+    /// Read-only: the collateral `sell(_, prediction, shares_in, _)` would
+    /// return right now, or the same error it would fail with. A `0` result
+    /// means the sell would revert with `SlippageExceeded`.
+    ///
+    /// Excludes the caller's balance check (`InsufficientBalance`), because
+    /// this takes no user, and `min_collateral_out`, which is caller input.
+    pub fn preview_sell(env: Env, prediction: Prediction, shares_in: i128) -> Result<i128, Error> {
+        if is_paused(&env) {
+            return Err(Error::Paused);
+        }
+        let m = load_market(&env)?;
+        check_tradable(&env, &m, shares_in)?;
+        quote_sell_out(&m, prediction, shares_in)
     }
 
     /// Move a share balance between addresses — the tradability primitive.
