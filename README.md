@@ -426,7 +426,7 @@ protocol math. Topics are unchanged throughout. Data is a positional tuple
 | both | `buy, user, prediction` | `(collateral_in, bonus_shares, fee_bps, pool_yes, pool_no, total_supply)` — shares received = `collateral_in + bonus_shares` |
 | both | `sell, user, prediction` | `(shares_in, collateral_out, fee_bps, pool_yes, pool_no, total_supply)` |
 | both | `xfer, from, to, prediction` | `amount` (unchanged; no contract state besides the two balances) |
-| market | `settle` | `(status, final_price_cents, source, treasury, swept_yes, swept_no)` — `source` is `lazer` or `reflector` |
+| market | `settle` | `(status, final_price_cents, source, price_ts, treasury, swept_yes, swept_no)` — `source` is `lazer` or `reflector`; `price_ts` is the oracle print timestamp the market settled on |
 | market | `cancel` | `(treasury, swept_yes, swept_no)` |
 | perpetual | `term` | `(treasury, swept_yes, swept_no)` |
 | perpetual | `chkpt` | `(price_cents, timestamp)` (unchanged; already complete) |

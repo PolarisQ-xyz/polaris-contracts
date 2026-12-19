@@ -1271,12 +1271,21 @@ fn settle_emits_status_and_final_price() {
     let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.expiry * 1_000_000);
     let bytes = Bytes::from_slice(&h.env, &payload);
     set_reflector_price_cents(&h, 1_000_000);
+    let before = client.get_market();
     client.settle(&bytes);
 
     assert_last_event(
         &h,
         (symbol_short!("settle"),),
-        (MarketStatus::ResolvedYes, 1_000_000i128, SettlementSource::Lazer, h.expiry),
+        (
+            MarketStatus::ResolvedYes,
+            1_000_000i128,
+            SettlementSource::Lazer,
+            h.expiry,
+            before.treasury,
+            before.pool_yes,
+            before.pool_no,
+        ),
     );
 }
 
@@ -1285,8 +1294,13 @@ fn cancel_emits_event() {
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     h.env.ledger().set_timestamp(h.expiry + h.grace + 1);
+    let before = client.get_market();
     client.cancel();
-    assert_last_event(&h, (symbol_short!("cancel"),), ());
+    assert_last_event(
+        &h,
+        (symbol_short!("cancel"),),
+        (before.treasury, before.pool_yes, before.pool_no),
+    );
 }
 
 #[test]
@@ -1530,31 +1544,45 @@ fn settle_event_records_settlement_source() {
     let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.expiry * 1_000_000);
     let bytes = Bytes::from_slice(&h.env, &payload);
     set_reflector_price_cents(&h, 1_000_000);
+    let pre = client.get_market(); // pools are zeroed by settlement, so capture the sweep first
     client.settle(&bytes);
 
     let events = h.env.events().all();
     let (_, _, data) = events.last().unwrap();
-    let (status, cents, source, price_ts): (MarketStatus, i128, SettlementSource, u64) =
-        <(MarketStatus, i128, SettlementSource, u64)>::try_from_val(&h.env, &data).unwrap();
+    let (status, cents, source, price_ts, treasury, swept_yes, swept_no) =
+        <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(
+            &h.env, &data,
+        )
+        .unwrap();
     assert_eq!(status, MarketStatus::ResolvedYes);
     assert_eq!(cents, 1_000_000);
     assert_eq!(source, SettlementSource::Lazer);
     assert_eq!(price_ts, h.expiry); // the Lazer feed timestamp (µs → s) in the payload
+    assert_eq!(treasury, pre.treasury);
+    assert_eq!(swept_yes, pre.pool_yes);
+    assert_eq!(swept_no, pre.pool_no);
 
     // Reflector path, on a fresh market.
     let h2 = setup(1_000_000, 10_000);
     let client2 = PolarisMarketClient::new(&h2.env, &h2.market_id);
     h2.env.ledger().set_timestamp(h2.expiry);
     set_reflector_price_cents(&h2, 1_000_000);
+    let pre2 = client2.get_market();
     client2.settle_via_reflector();
 
     let events2 = h2.env.events().all();
     let (_, _, data2) = events2.last().unwrap();
-    let (status2, cents2, source2, price_ts2): (MarketStatus, i128, SettlementSource, u64) =
-        <(MarketStatus, i128, SettlementSource, u64)>::try_from_val(&h2.env, &data2).unwrap();
+    let (status2, cents2, source2, price_ts2, treasury2, swept_yes2, swept_no2) =
+        <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(
+            &h2.env, &data2,
+        )
+        .unwrap();
     assert_eq!(status2, MarketStatus::ResolvedYes);
     assert_eq!(cents2, 1_000_000);
     assert_eq!(source2, SettlementSource::Reflector);
+    assert_eq!(treasury2, pre2.treasury);
+    assert_eq!(swept_yes2, pre2.pool_yes);
+    assert_eq!(swept_no2, pre2.pool_no);
     assert_eq!(price_ts2, h2.expiry); // the Reflector print's timestamp (mock sets it to ledger time)
     assert_ne!(source, source2);
 }

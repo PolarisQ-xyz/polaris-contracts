@@ -1252,8 +1252,18 @@ impl PolarisMarket {
         m.pool_no = 0;
 
         save_market(env, m);
-        env.events()
-            .publish((symbol_short!("settle"),), (m.status, final_cents, source, price_ts));
+        env.events().publish(
+            (symbol_short!("settle"),),
+            (
+                m.status,
+                final_cents,
+                source,
+                price_ts,
+                m.treasury.clone(),
+                swept_yes,
+                swept_no,
+            ),
+        );
     }
 
     /// Permissionless liveness backstop: if nobody ever settles, anyone can
