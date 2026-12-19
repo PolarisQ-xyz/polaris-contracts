@@ -760,6 +760,13 @@ tests: `propose_then_accept_rotates_admin`,
 `accept_admin_rejects_a_different_address_than_the_one_proposed`,
 `a_bad_proposal_is_harmless_and_can_be_overwritten`.)
 
+**Admin rotation is timelocked.** `accept_admin` is rejected until 24 hours
+after `propose_admin`, so users get a window to react (e.g. withdraw their
+funds) before the authority moves. The proposal also expires after 7 days.
+`pause`/`unpause` stay instant, since they are the emergency brake.
+([#30](https://github.com/PolarisQ-xyz/polaris-contracts/issues/30),
+tests: `accept_admin_is_rejected_before_the_rotation_delay_elapses`.)
+
 **Authority switches at `accept_admin`, not at `propose_admin`.** While a
 rotation is pending, the current admin keeps full authority —
 `withdraw`, `redeem_from_market`, and re-proposing all work exactly as

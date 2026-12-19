@@ -110,6 +110,7 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 5 | `InsufficientBalance` | Vault lacks underlying balance | `withdraw` | "Insufficient balance." |
 | 6 | `Unauthorized` | Caller is not the admin | admin-only entrypoints | "Not authorized." |
 | 7 | `Paused` | Admin paused deposits/withdrawals | `deposit`, `withdraw` | "Vault is paused." |
+| 8 | `AdminDelayNotElapsed` | Admin rotation accepted before its timelock ended | `accept_admin` | "The admin change is not ready yet." |
 
 ## `polaris-smart-wallet`
 

@@ -301,6 +301,8 @@ fn propose_then_accept_rotates_admin() {
     assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
     assert_eq!(client.get_admin(), h.admin); // not yet in effect
 
+    // Wait out the rotation timelock before the successor can accept.
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS);
     client.accept_admin(&new_admin);
     assert_eq!(client.get_admin(), new_admin);
     assert_eq!(client.get_pending_admin(), None); // consumed
@@ -339,6 +341,31 @@ fn accept_admin_rejects_an_address_that_was_never_proposed() {
     let result = client.try_accept_admin(&impostor);
     assert_eq!(result, Err(Ok(Error::NoPendingAdmin)));
     assert_eq!(client.get_admin(), h.admin);
+}
+
+#[test]
+fn accept_admin_is_rejected_before_the_rotation_delay_elapses() {
+    let h = setup();
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    let new_admin = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &new_admin);
+
+    // Immediately, and one second before the delay ends: both rejected.
+    let result = client.try_accept_admin(&new_admin);
+    assert_eq!(result, Err(Ok(Error::AdminDelayNotElapsed)));
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS - 1);
+    let result = client.try_accept_admin(&new_admin);
+    assert_eq!(result, Err(Ok(Error::AdminDelayNotElapsed)));
+
+    // Rejection is not a consumption: the proposal survives and the admin is unchanged.
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+    assert_eq!(client.get_admin(), h.admin);
+
+    // Exactly at the boundary, acceptance goes through.
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 1);
+    client.accept_admin(&new_admin);
+    assert_eq!(client.get_admin(), new_admin);
 }
 
 // ---------- admin proposal lifetime (#153) ----------
