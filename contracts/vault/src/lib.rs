@@ -22,10 +22,10 @@ const STORAGE_KEY_MARKETS: Symbol = symbol_short!("markets");
 /// proposal is dead and `accept_admin` rejects it.
 const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
-const EVENT_ADMIN_PROPOSED: Symbol = symbol_short!("admin_prop");
-const EVENT_ADMIN_ACCEPTED: Symbol = symbol_short!("admin_acc");
-const EVENT_ADMIN_PROPOSAL_CANCELLED: Symbol = symbol_short!("admin_canc");
-const EVENT_ADMIN_PROPOSAL_EXPIRED: Symbol = symbol_short!("admin_exp");
+const EVENT_ADMIN_PROPOSED: Symbol = symbol_short!("adm_prop");
+const EVENT_ADMIN_ACCEPTED: Symbol = symbol_short!("adm_acc");
+const EVENT_ADMIN_PROPOSAL_CANCELLED: Symbol = symbol_short!("adm_canc");
+const EVENT_ADMIN_PROPOSAL_EXPIRED: Symbol = symbol_short!("adm_exp");
 
 #[contracterror]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
