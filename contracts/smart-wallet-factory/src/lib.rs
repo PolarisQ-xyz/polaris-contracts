@@ -112,20 +112,71 @@ fn starts_with(bytes: &Bytes, prefix: &[u8]) -> bool {
 /// permanently.
 fn validate_origin(origin: &Bytes) -> Result<(), Error> {
     let len = origin.len();
+    let localhost = starts_with(origin, LOCALHOST_PREFIX);
     let host_start = if starts_with(origin, HTTPS_PREFIX) {
         HTTPS_PREFIX.len() as u32
-    } else if starts_with(origin, LOCALHOST_PREFIX) {
+    } else if localhost {
         LOCALHOST_PREFIX.len() as u32
     } else {
         return Err(Error::InvalidOrigin);
     };
-    if len <= host_start {
-        return Err(Error::InvalidOrigin);
-    }
+
+    // Split the authority at the first `:`, if any: everything before it is
+    // the host, everything after it must be the port.
+    let mut host_end = len;
     for i in host_start..len {
-        let b = origin.get(i).ok_or(Error::InvalidOrigin)?;
-        let ok = b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':';
-        if !ok {
+        if origin.get(i) == Some(b':') {
+            host_end = i;
+            break;
+        }
+    }
+
+    if localhost {
+        // The host is already fixed by the prefix, so nothing may follow it
+        // but an optional port. Otherwise `http://localhost.attacker.com` and
+        // `http://localhostevil` would both pass as plain-HTTP origins.
+        if host_end != host_start {
+            return Err(Error::InvalidOrigin);
+        }
+    } else {
+        // Host: one or more non-empty lowercase LDH labels separated by
+        // single dots. Browsers serialize origins in lowercase, so an
+        // uppercase host could never match a real `clientDataJSON`.
+        let mut label_len = 0;
+        for i in host_start..host_end {
+            let b = origin.get(i).ok_or(Error::InvalidOrigin)?;
+            if b == b'.' {
+                if label_len == 0 {
+                    return Err(Error::InvalidOrigin);
+                }
+                label_len = 0;
+            } else if b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' {
+                label_len += 1;
+            } else {
+                return Err(Error::InvalidOrigin);
+            }
+        }
+        if label_len == 0 {
+            return Err(Error::InvalidOrigin);
+        }
+    }
+
+    if host_end < len {
+        // A port: 1-5 ASCII digits, at most 65535.
+        let port_start = host_end + 1;
+        let digits = len - port_start;
+        if digits == 0 || digits > 5 {
+            return Err(Error::InvalidOrigin);
+        }
+        let mut port: u32 = 0;
+        for i in port_start..len {
+            let b = origin.get(i).ok_or(Error::InvalidOrigin)?;
+            if !b.is_ascii_digit() {
+                return Err(Error::InvalidOrigin);
+            }
+            port = port * 10 + u32::from(b - b'0');
+        }
+        if port > 65_535 {
             return Err(Error::InvalidOrigin);
         }
     }
