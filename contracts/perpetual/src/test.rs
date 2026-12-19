@@ -3,7 +3,7 @@ extern crate std;
 
 use super::*;
 use soroban_sdk::testutils::{Address as _, Ledger};
-use soroban_sdk::{token, Address, Env};
+use soroban_sdk::{token, Address, Bytes, Env};
 
 /// Same wire-format encoder as `polaris-market/src/test.rs` — duplicated
 /// deliberately, not extracted: this is test-only scaffolding for a mock
@@ -684,6 +684,340 @@ fn redeem_still_works_while_paused() {
     let payout = client.redeem(&user);
     assert_eq!(payout, 1_000);
     assert_solvent(&h);
+}
+
+// ---------- record_price_checkpoint ----------
+
+/// Checkpoint prices are whole cents, as with the helpers above. Lazer's
+/// payload is built at exponent -8, so `cents * 10^6` converts back to
+/// exactly `cents` through `to_cents`.
+const CHECKPOINT_CENTS: i128 = 1_000_000; // $10,000.00
+
+const CPU_BUDGET_LIMIT: u64 = 70_000_000;
+const MEM_BUDGET_LIMIT: u64 = 28_000_000;
+
+fn lazer_payload(env: &Env, cents: i128, feed_ts_secs: u64) -> Bytes {
+    Bytes::from_slice(env, &build_payload(FEED_ID, (cents * 1_000_000) as i64, -8, feed_ts_secs * 1_000_000))
+}
+
+fn oracle_cfg(h: &Harness) -> PriceOracleConfig {
+    default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id)
+}
+
+/// Writes one SEP-40 leg's price at an explicit precision and timestamp, for
+/// the cases the cents helpers can't express: a stale or future-dated leg,
+/// or one whose live `decimals()` has drifted from the value pinned at init.
+fn set_leg(h: &Harness, oracle_id: &Address, asset: &polaris_ctf_math::sep40::Asset, cents: i128, decimals: u32, ts: u64) {
+    let client = mock_sep40::MockSep40Client::new(&h.env, oracle_id);
+    client.set_decimals(&decimals);
+    client.set_price(asset, &(cents * 10i128.pow(decimals - 2)), &ts);
+}
+
+fn agree_on_checkpoint_price(h: &Harness) {
+    set_reflector_price_cents(h, CHECKPOINT_CENTS);
+    set_redstone_price_cents(h, CHECKPOINT_CENTS);
+}
+
+fn assert_within_budget(env: &Env, label: &str) {
+    let budget = env.cost_estimate().budget();
+    let cpu = budget.cpu_instruction_cost();
+    let mem = budget.memory_bytes_cost();
+    std::println!("{label}: cpu={cpu} mem={mem}");
+    assert!(cpu < CPU_BUDGET_LIMIT, "{label} CPU {cpu} exceeds {CPU_BUDGET_LIMIT}");
+    assert!(mem < MEM_BUDGET_LIMIT, "{label} memory {mem} exceeds {MEM_BUDGET_LIMIT}");
+}
+
+#[test]
+fn checkpoint_records_price_and_changes_nothing_else() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 1_000);
+    client.split(&user, &1_000);
+    agree_on_checkpoint_price(&h);
+    let before = client.get_market();
+    let now = h.env.ledger().timestamp();
+
+    client.record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+
+    let after = client.get_market();
+    assert_eq!(after.last_price_cents, CHECKPOINT_CENTS);
+    assert_eq!(after.last_price_at, now);
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.pool_yes, before.pool_yes);
+    assert_eq!(after.pool_no, before.pool_no);
+    assert_eq!(after.total_supply, before.total_supply);
+    assert_eq!(client.get_position(&user), (1_000, 1_000));
+    assert_solvent(&h);
+}
+
+#[test]
+fn checkpoint_without_a_configured_oracle_is_rejected() {
+    let h = setup(10_000, false);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::PriceOracleNotConfigured)));
+    assert_eq!(client.get_market().last_price_at, 0);
+}
+
+#[test]
+fn checkpoint_succeeds_when_lazer_reflector_and_redstone_all_agree() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    agree_on_checkpoint_price(&h);
+    let now = h.env.ledger().timestamp();
+
+    client.record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(client.get_market().last_price_cents, CHECKPOINT_CENTS);
+}
+
+#[test]
+fn checkpoint_rejects_on_gross_lazer_reflector_divergence() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    set_reflector_price_cents(&h, CHECKPOINT_CENTS * 2);
+    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::OracleDivergence)));
+    assert_eq!(client.get_market().last_price_at, 0, "a rejected checkpoint must not be recorded");
+}
+
+#[test]
+fn checkpoint_rejects_on_redstone_divergence_even_when_reflector_agrees() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
+    set_redstone_price_cents(&h, CHECKPOINT_CENTS * 2);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::OracleDivergence)));
+    assert_eq!(client.get_market().last_price_at, 0);
+}
+
+#[test]
+fn checkpoint_rejects_when_reflector_has_no_price_yet() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id).set_none();
+    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::ReflectorPriceUnavailable)));
+}
+
+#[test]
+fn checkpoint_rejects_when_redstone_has_no_price_yet() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
+    mock_sep40::MockSep40Client::new(&h.env, &h.redstone_id).set_none();
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::RedstonePriceUnavailable)));
+}
+
+#[test]
+fn checkpoint_rejects_a_stale_reflector_price() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    let asset = oracle_cfg(&h).reflector.asset;
+    set_leg(&h, &h.reflector_id, &asset, CHECKPOINT_CENTS, REFLECTOR_DECIMALS, now - REFLECTOR_MAX_STALENESS_SECS - 1);
+    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::ReflectorPriceStale)));
+}
+
+#[test]
+fn checkpoint_rejects_a_stale_redstone_price() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
+    let asset = oracle_cfg(&h).redstone.asset;
+    set_leg(&h, &h.redstone_id, &asset, CHECKPOINT_CENTS, REFLECTOR_DECIMALS, now - REFLECTOR_MAX_STALENESS_SECS - 1);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::RedstonePriceStale)));
+}
+
+#[test]
+fn checkpoint_rejects_a_future_dated_reflector_price() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    let asset = oracle_cfg(&h).reflector.asset;
+    set_leg(&h, &h.reflector_id, &asset, CHECKPOINT_CENTS, REFLECTOR_DECIMALS, now + polaris_ctf_math::MAX_FUTURE_SKEW_SECS + 1);
+    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::ReflectorPriceFutureDated)));
+}
+
+#[test]
+fn checkpoint_rejects_a_future_dated_redstone_price() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
+    let asset = oracle_cfg(&h).redstone.asset;
+    set_leg(&h, &h.redstone_id, &asset, CHECKPOINT_CENTS, REFLECTOR_DECIMALS, now + polaris_ctf_math::MAX_FUTURE_SKEW_SECS + 1);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::RedstonePriceFutureDated)));
+}
+
+#[test]
+fn checkpoint_rejects_when_reflectors_live_decimals_are_out_of_range() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    let asset = oracle_cfg(&h).reflector.asset;
+    set_leg(&h, &h.reflector_id, &asset, CHECKPOINT_CENTS, 31, now);
+    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::ReflectorDecimalsOutOfRange)));
+}
+
+#[test]
+fn checkpoint_rejects_when_redstones_live_decimals_are_out_of_range() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
+    let asset = oracle_cfg(&h).redstone.asset;
+    set_leg(&h, &h.redstone_id, &asset, CHECKPOINT_CENTS, 31, now);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::RedstoneDecimalsOutOfRange)));
+}
+
+#[test]
+fn checkpoint_rejects_when_reflectors_decimals_drift_from_what_was_pinned_at_init() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    let asset = oracle_cfg(&h).reflector.asset;
+    set_leg(&h, &h.reflector_id, &asset, CHECKPOINT_CENTS, 18, now);
+    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::ReflectorDecimalsDriftedSinceInit)));
+}
+
+#[test]
+fn checkpoint_rejects_when_redstones_decimals_drift_from_what_was_pinned_at_init() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
+    let asset = oracle_cfg(&h).redstone.asset;
+    set_leg(&h, &h.redstone_id, &asset, CHECKPOINT_CENTS, 18, now);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::RedstoneDecimalsDriftedSinceInit)));
+}
+
+#[test]
+fn checkpoint_rejects_a_stale_lazer_payload() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    agree_on_checkpoint_price(&h);
+    let now = h.env.ledger().timestamp();
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now - 1_000));
+    assert_eq!(res, Err(Ok(Error::StalePrice)));
+}
+
+#[test]
+fn checkpoint_rejects_a_future_dated_lazer_payload() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    agree_on_checkpoint_price(&h);
+    let now = h.env.ledger().timestamp();
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now + 1_000));
+    assert_eq!(res, Err(Ok(Error::FuturePrice)));
+}
+
+#[test]
+fn checkpoint_rejects_a_payload_for_a_different_feed() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    agree_on_checkpoint_price(&h);
+    let now = h.env.ledger().timestamp();
+    let other_feed = Bytes::from_slice(&h.env, &build_payload(FEED_ID + 1, 100_000_000_000_000, -8, now * 1_000_000));
+
+    let res = client.try_record_price_checkpoint(&other_feed);
+    assert_eq!(res, Err(Ok(Error::FeedNotFound)));
+}
+
+#[test]
+fn checkpoint_rejects_a_non_positive_lazer_price() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    agree_on_checkpoint_price(&h);
+    let now = h.env.ledger().timestamp();
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, 0, now));
+    assert_eq!(res, Err(Ok(Error::InvalidPayload)));
+}
+
+#[test]
+fn checkpoint_rejects_a_replay_that_does_not_advance_the_feed_timestamp() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    agree_on_checkpoint_price(&h);
+    let now = h.env.ledger().timestamp();
+    client.record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+
+    // Both payloads are still inside the freshness window, so only
+    // monotonicity can reject them.
+    let older = lazer_payload(&h.env, CHECKPOINT_CENTS, now - 100);
+    assert_eq!(client.try_record_price_checkpoint(&older), Err(Ok(Error::StaleCheckpoint)));
+    let same = lazer_payload(&h.env, CHECKPOINT_CENTS, now);
+    assert_eq!(client.try_record_price_checkpoint(&same), Err(Ok(Error::StaleCheckpoint)));
+    assert_eq!(client.get_market().last_price_at, now);
+
+    client.record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now + 10));
+    assert_eq!(client.get_market().last_price_at, now + 10);
+}
+
+#[test]
+fn checkpoint_rejected_after_terminate() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    agree_on_checkpoint_price(&h);
+    let now = h.env.ledger().timestamp();
+    client.terminate(&h.admin);
+
+    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
+    assert_eq!(res, Err(Ok(Error::MarketNotOpen)));
+    assert_eq!(client.get_market().last_price_at, 0);
+}
+
+#[test]
+fn checkpoint_with_all_three_oracle_legs_stays_within_budget() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    agree_on_checkpoint_price(&h);
+    let now = h.env.ledger().timestamp();
+    let payload = lazer_payload(&h.env, CHECKPOINT_CENTS, now);
+
+    h.env.cost_estimate().budget().reset_unlimited();
+    client.record_price_checkpoint(&payload);
+    assert_within_budget(&h.env, "perpetual::record_price_checkpoint");
+
+    assert_eq!(client.get_market().last_price_cents, CHECKPOINT_CENTS);
 }
 
 // ---------- unambiguous error names (#59) ----------
