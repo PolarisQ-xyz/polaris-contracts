@@ -760,7 +760,7 @@ impl PolarisMarket {
     /// waiting for natural expiry.
     pub fn pause(env: Env) -> Result<(), Error> {
         let m = load_market(&env)?;
-        require_admin(&env, &m.admin)?;
+        m.admin.require_auth();
         env.storage().instance().set(&DataKey::Paused, &true);
         touch(&env);
         env.events().publish((symbol_short!("paused"),), ());
@@ -769,7 +769,7 @@ impl PolarisMarket {
 
     pub fn unpause(env: Env) -> Result<(), Error> {
         let m = load_market(&env)?;
-        require_admin(&env, &m.admin)?;
+        m.admin.require_auth();
         env.storage().instance().set(&DataKey::Paused, &false);
         touch(&env);
         env.events().publish((symbol_short!("unpaused"),), ());
