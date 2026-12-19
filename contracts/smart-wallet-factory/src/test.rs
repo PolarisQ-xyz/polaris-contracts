@@ -376,6 +376,19 @@ fn deploy_always_uses_the_pinned_wasm_never_a_caller_choice() {
         "sanity check: the two wasms really are different",
     );
 
-    let pk = sample_pk
+    let pk = sample_pk(&env, 6);
+    let client = SmartWalletFactoryClient::new(&env, &factory_id);
+    let wallet_address = client.deploy(&pk);
+    assert_eq!(client.resolve(&pk), wallet_address);
 
-/* … truncated 394 chars — edit only what you need near the top … */
+    // The wallet at the address the factory reports must be the pinned
+    // smart-wallet implementation: it answers the real interface and is
+    // initialized with the key the caller asked for.
+    let stored_pk: BytesN<65> = env.invoke_contract(
+        &wallet_address,
+        &soroban_sdk::Symbol::new(&env, "get_public_key"),
+        soroban_sdk::vec![&env],
+    );
+    assert_eq!(stored_pk, pk);
+}
+

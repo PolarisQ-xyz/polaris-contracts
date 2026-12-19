@@ -45,8 +45,8 @@
 //! owns that address — a malicious contract designed to look like a
 //! smart-wallet while authorizing whatever the attacker wants would then
 //! be able to take anything later sent to what the whole system believes
-//! is the victim's wallet. See `bug_deploy_used_to_let_anyone_pick_the_
-//! wasm_and_hijack_a_victims_address` in `test.rs` for the reproduction.
+//! is the victim's wallet. See `deploy_always_uses_the_pinned_wasm_never_a_caller_choice`
+//! in `test.rs` for the regression test.
 //!
 //! Fixed by pinning the wasm hash once, at factory setup
 //! (`__constructor(admin, wasm_hash, origin)`, admin-authenticated, runs
