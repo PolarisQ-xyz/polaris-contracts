@@ -7,6 +7,7 @@
 //! `ADMIN_PROPOSAL_TTL_SECS`) so a stale proposal can never be accepted
 //! months later, and the current admin can explicitly cancel one.
 
+use polaris_ctf_math::touch;
 use soroban_sdk::{contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol};
 
 const STORAGE_KEY_ADMIN: Symbol = symbol_short!("admin");
@@ -58,6 +59,7 @@ impl Vault {
         env.storage().instance().set(&STORAGE_KEY_TOKEN, &token);
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &0i128);
         env.storage().instance().set(&STORAGE_KEY_TOTAL_DEPOSITED, &0i128);
+        touch(&env);
         Ok(())
     }
 
@@ -91,6 +93,7 @@ impl Vault {
         let total = Self::get_total_deposited(env.clone()) + amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
         env.storage().instance().set(&STORAGE_KEY_TOTAL_DEPOSITED, &total);
+        touch(&env);
         Ok(())
     }
 
@@ -104,6 +107,7 @@ impl Vault {
         token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &to, &amount);
         let balance = Self::get_balance(env.clone()) - amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
+        touch(&env);
         Ok(())
     }
 
@@ -122,6 +126,7 @@ impl Vault {
             (EVENT_ADMIN_PROPOSED, current_admin),
             (new_admin, expires_at),
         );
+        touch(&env);
         Ok(())
     }
 
@@ -141,6 +146,7 @@ impl Vault {
             (EVENT_ADMIN_PROPOSAL_CANCELLED, current_admin),
             pending.proposed,
         );
+        touch(&env);
         Ok(())
     }
 
@@ -165,6 +171,7 @@ impl Vault {
         env.storage().instance().remove(&STORAGE_KEY_PENDING_ADMIN);
         env.storage().instance().set(&STORAGE_KEY_ADMIN, &new_admin);
         env.events().publish((EVENT_ADMIN_ACCEPTED, new_admin), ());
+        touch(&env);
         Ok(())
     }
 }
