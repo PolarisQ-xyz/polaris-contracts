@@ -521,6 +521,171 @@ fn get_fee_returns_typed_error_after_terminate_and_full_redemption() {
     assert_solvent(&h);
 }
 
+// ---------- terminate / redeem (#243) ----------
+
+#[test]
+fn terminate_needs_no_price_and_pays_every_holder_at_merge_parity() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 1_000);
+    client.split(&user, &1_000);
+
+    // Wipe both oracle legs: terminate must not consult either one.
+    mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id).set_none();
+    mock_sep40::MockSep40Client::new(&h.env, &h.redstone_id).set_none();
+
+    client.terminate(&h.admin);
+    assert_eq!(client.get_market().status, PerpetualStatus::Terminated);
+
+    // A matched split is worth exactly what merge() would return for it:
+    // 1_000 YES + 1_000 NO pays 1_000 collateral, not 2_000.
+    let before = token::Client::new(&h.env, &h.token_id).balance(&user);
+    let payout = client.redeem(&user);
+    assert_eq!(payout, 1_000);
+    let after = token::Client::new(&h.env, &h.token_id).balance(&user);
+    assert_eq!(after - before, 1_000);
+    assert_solvent(&h);
+
+    // Treasury holds the swept seed pool: 10_000 YES + 10_000 NO -> 10_000.
+    let treasury_payout = client.redeem(&h.treasury);
+    assert_eq!(treasury_payout, 10_000);
+    assert_solvent(&h);
+}
+
+#[test]
+fn terminate_stays_solvent_for_every_holder_including_treasury() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let splitter = Address::generate(&h.env);
+    let trader = Address::generate(&h.env);
+    fund(&h, &splitter, 1_000);
+    fund(&h, &trader, 1_000);
+
+    client.split(&splitter, &1_000);
+    // A one-sided buy leaves the trader with unequal YES/NO balances, which
+    // is exactly the case a per-holder `by + bn` payout would overpay.
+    client.buy(&trader, &Prediction::Yes, &1_000, &0);
+    assert_solvent(&h);
+
+    client.terminate(&h.admin);
+    assert_solvent(&h);
+
+    client.redeem(&splitter);
+    assert_solvent(&h);
+    client.redeem(&trader);
+    assert_solvent(&h);
+    client.redeem(&h.treasury);
+    assert_solvent(&h);
+}
+
+#[test]
+fn terminate_by_non_admin_rejected() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let attacker = Address::generate(&h.env);
+
+    assert_eq!(client.try_terminate(&attacker), Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.get_market().status, PerpetualStatus::Open);
+    assert_solvent(&h);
+}
+
+#[test]
+fn double_terminate_rejected() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    client.terminate(&h.admin);
+
+    assert_eq!(client.try_terminate(&h.admin), Err(Ok(Error::AlreadyFinalized)));
+    assert_solvent(&h);
+}
+
+#[test]
+fn redeem_before_termination_rejected() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 1_000);
+    client.split(&user, &1_000);
+
+    assert_eq!(client.try_redeem(&user), Err(Ok(Error::NotFinalized)));
+    assert_eq!(client.get_position(&user), (1_000, 1_000));
+    assert_solvent(&h);
+}
+
+#[test]
+fn trading_rejected_once_terminated() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 5_000);
+    client.terminate(&h.admin);
+
+    assert_eq!(client.try_buy(&user, &Prediction::Yes, &1_000, &0), Err(Ok(Error::MarketNotOpen)));
+    assert_eq!(client.try_sell(&user, &Prediction::Yes, &1_000, &0), Err(Ok(Error::MarketNotOpen)));
+    assert_eq!(client.try_split(&user, &1_000), Err(Ok(Error::MarketNotOpen)));
+    assert_solvent(&h);
+}
+
+// ---------- pause / unpause ----------
+
+#[test]
+fn pause_blocks_buy_and_sell_but_not_split_merge_or_redeem() {
+    let h = setup(10_000, true);
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 5_000);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+
+    client.pause();
+    assert!(client.is_paused());
+
+    assert_eq!(client.try_buy(&user, &Prediction::Yes, &1_000, &0), Err(Ok(Error::Paused)));
+    assert_eq!(client.try_sell(&user, &Prediction::Yes, &1_000, &0), Err(Ok(Error::Paused)));
+
+    // split/merge are fixed 1:1, not AMM-priced — a pause meant to stop a
+    // buggy AMM curve has no reason to also freeze these.
+    client.split(&user, &1_000);
+    client.merge(&user, &1_000);
+    assert_solvent(&h);
+
+    client.unpause();
+    assert!(!client.is_paused());
+    let shares = client.buy(&user, &Prediction::Yes, &1_000, &0);
+    assert!(shares > 0);
+    assert_solvent(&h);
+}
+
+#[test]
+fn pause_requires_admin_auth() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    client.pause();
+    // `mock_all_auths()` auto-approves every call regardless of caller, but
+    // still records which address's `require_auth()` fired — confirming
+    // it's the market's admin, not e.g. an arbitrary caller, is the
+    // meaningful check here.
+    let auths = h.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, h.admin);
+}
+
+#[test]
+fn redeem_still_works_while_paused() {
+    let h = setup(10_000, true);
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 1_000);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    client.split(&user, &1_000);
+
+    client.pause();
+    client.terminate(&h.admin);
+    // Terminated payouts are always callable, pause or not — funds already
+    // resolved/terminated must never be frozen by a trading-halt switch.
+    let payout = client.redeem(&user);
+    assert_eq!(payout, 1_000);
+    assert_solvent(&h);
+}
+
 // ---------- unambiguous error names (#59) ----------
 
 /// Same names-only rename as `polaris-market` (#58): every wire code stays
