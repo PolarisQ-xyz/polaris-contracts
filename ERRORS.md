@@ -52,10 +52,11 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 35 | `Paused` | Admin paused trading | `buy`, `sell` | "Trading is paused." |
 | 36 | `InvalidRecipient` | `transfer` target is this contract | `transfer` | "Cannot send shares to the contract." |
 | 37 | `InvalidCollateral` | Collateral token reports >18 decimals | `initialize` | "Unsupported collateral token." |
-| 38 | `NoPendingAdmin` | `accept_admin` with no pending proposal | `accept_admin` | "No admin change is pending." |
-| 39 | `Unauthorized` | Caller is not the expected admin | `propose_admin`, `accept_admin` | "Not authorized." |
+| 38 | `NoPendingAdmin` | No pending admin proposal | `accept_admin`, `cancel_admin_proposal` | "No admin change is pending." |
+| 39 | `Unauthorized` | Caller is not the expected admin | `propose_admin`, `cancel_admin_proposal`, `accept_admin` | "Not authorized." |
 | 40 | `ReflectorPriceFutureDated` | Reflector price timestamped ahead of ledger time | `settle`, `settle_via_reflector` | "Secondary oracle price timestamp is invalid." |
 | 41 | `RedstonePriceFutureDated` | RedStone price timestamped ahead of ledger time | `settle`, `settle_via_reflector` | "Third oracle price timestamp is invalid." |
+| 42 | `ProposalExpired` | Admin proposal older than its TTL (7 days) | `accept_admin` | "The admin change expired. Propose it again." |
 
 ## `polaris-perpetual`
 

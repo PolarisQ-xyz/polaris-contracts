@@ -2755,3 +2755,88 @@ fn an_expired_open_market_and_a_settled_one_report_different_errors() {
     assert_eq!(client.try_merge(&user, &100), Err(Ok(Error::MarketSettledOrCancelled)));
     assert_solvent(&h);
 }
+
+// ---------- admin proposal lifetime (#234, mirrors vault #153) ----------
+
+#[test]
+fn expired_admin_proposal_is_rejected() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &new_admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+
+    // Jump past the 7-day proposal window.
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 7 * DAY + 1);
+
+    let result = client.try_accept_admin(&new_admin);
+    assert_eq!(result, Err(Ok(Error::ProposalExpired)));
+    assert_eq!(client.get_admin(), h.admin);
+}
+
+#[test]
+fn admin_proposal_is_still_accepted_at_the_edge_of_the_window() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &new_admin);
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 7 * DAY);
+
+    client.accept_admin(&new_admin);
+    assert_eq!(client.get_admin(), new_admin);
+}
+
+#[test]
+fn cancelled_admin_proposal_is_rejected() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &new_admin);
+    client.cancel_admin_proposal(&h.admin);
+    assert_eq!(client.get_pending_admin(), None);
+
+    let result = client.try_accept_admin(&new_admin);
+    assert_eq!(result, Err(Ok(Error::NoPendingAdmin)));
+    assert_eq!(client.get_admin(), h.admin);
+}
+
+#[test]
+fn cancel_admin_proposal_requires_the_current_admin() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+    client.propose_admin(&h.admin, &new_admin);
+
+    let not_admin = Address::generate(&h.env);
+    let result = client.try_cancel_admin_proposal(&not_admin);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+    // Proposal survives an unauthorized cancel attempt.
+    assert_eq!(client.get_pending_admin(), Some(new_admin));
+}
+
+#[test]
+fn cancel_admin_proposal_with_nothing_pending_is_rejected() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let result = client.try_cancel_admin_proposal(&h.admin);
+    assert_eq!(result, Err(Ok(Error::NoPendingAdmin)));
+}
+
+#[test]
+fn expired_proposal_can_be_replaced_by_a_fresh_one() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let stale = Address::generate(&h.env);
+    let fresh = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &stale);
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 7 * DAY + 1);
+    assert_eq!(client.try_accept_admin(&stale), Err(Ok(Error::ProposalExpired)));
+
+    client.propose_admin(&h.admin, &fresh);
+    client.accept_admin(&fresh);
+    assert_eq!(client.get_admin(), fresh);
+}
