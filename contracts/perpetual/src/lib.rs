@@ -756,6 +756,7 @@ impl PolarisPerpetual {
         }
         debit(&env, prediction, &from, amount)?;
         credit(&env, prediction, &to, amount);
+        touch(&env);
         env.events().publish((symbol_short!("xfer"), from, to, prediction), amount);
         Ok(())
     }
