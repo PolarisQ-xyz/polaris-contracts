@@ -209,8 +209,13 @@ impl SmartWalletFactory {
             .deployer()
             .with_current_contract(salt.clone())
             .deployed_address();
-        let existing: Result<Result<BytesN<65>, _>, _> =
-            env.try_invoke_contract(&address, &symbol_short!("get_pk"), vec![&env]);
+        // The wallet's getter is `get_public_key`, and the name is too long
+        // for `symbol_short!`, so build the symbol explicitly.
+        let existing = env.try_invoke_contract::<BytesN<65>, soroban_sdk::Error>(
+            &address,
+            &Symbol::new(&env, "get_public_key"),
+            vec![&env],
+        );
         if let Ok(Ok(existing_pk)) = existing {
             if existing_pk == public_key {
                 touch(&env);
