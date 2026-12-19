@@ -1276,7 +1276,7 @@ fn settle_emits_status_and_final_price() {
     assert_last_event(
         &h,
         (symbol_short!("settle"),),
-        (MarketStatus::ResolvedYes, 1_000_000i128),
+        (MarketStatus::ResolvedYes, 1_000_000i128, SettlementSource::Lazer, h.expiry),
     );
 }
 
@@ -1534,11 +1534,12 @@ fn settle_event_records_settlement_source() {
 
     let events = h.env.events().all();
     let (_, _, data) = events.last().unwrap();
-    let (status, cents, source): (MarketStatus, i128, SettlementSource) =
-        <(MarketStatus, i128, SettlementSource)>::try_from_val(&h.env, &data).unwrap();
+    let (status, cents, source, price_ts): (MarketStatus, i128, SettlementSource, u64) =
+        <(MarketStatus, i128, SettlementSource, u64)>::try_from_val(&h.env, &data).unwrap();
     assert_eq!(status, MarketStatus::ResolvedYes);
     assert_eq!(cents, 1_000_000);
     assert_eq!(source, SettlementSource::Lazer);
+    assert_eq!(price_ts, h.expiry); // the Lazer feed timestamp (µs → s) in the payload
 
     // Reflector path, on a fresh market.
     let h2 = setup(1_000_000, 10_000);
@@ -1549,11 +1550,12 @@ fn settle_event_records_settlement_source() {
 
     let events2 = h2.env.events().all();
     let (_, _, data2) = events2.last().unwrap();
-    let (status2, cents2, source2): (MarketStatus, i128, SettlementSource) =
-        <(MarketStatus, i128, SettlementSource)>::try_from_val(&h2.env, &data2).unwrap();
+    let (status2, cents2, source2, price_ts2): (MarketStatus, i128, SettlementSource, u64) =
+        <(MarketStatus, i128, SettlementSource, u64)>::try_from_val(&h2.env, &data2).unwrap();
     assert_eq!(status2, MarketStatus::ResolvedYes);
     assert_eq!(cents2, 1_000_000);
     assert_eq!(source2, SettlementSource::Reflector);
+    assert_eq!(price_ts2, h2.expiry); // the Reflector print's timestamp (mock sets it to ledger time)
     assert_ne!(source, source2);
 }
 

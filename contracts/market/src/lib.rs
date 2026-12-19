@@ -1044,8 +1044,8 @@ impl PolarisMarket {
     pub fn settle(env: Env, payload: Bytes) -> Result<(), Error> {
         let mut m = load_market(&env)?;
         Self::check_settlement_ready(&env, &m)?;
-        let final_cents = Self::lazer_settlement_price(&env, &m, &payload)?;
-        Self::finalize_settlement(&env, &mut m, final_cents, SettlementSource::Lazer);
+        let (final_cents, price_ts) = Self::lazer_settlement_price(&env, &m, &payload)?;
+        Self::finalize_settlement(&env, &mut m, final_cents, price_ts, SettlementSource::Lazer);
         Ok(())
     }
 
@@ -1059,7 +1059,7 @@ impl PolarisMarket {
         let m = load_market(&env)?;
         Self::check_settlement_ready(&env, &m)?;
         Ok(SettlementPreview::new(
-            Self::lazer_settlement_price(&env, &m, &payload)?,
+            Self::lazer_settlement_price(&env, &m, &payload)?.0,
             m.strike_price,
         ))
     }
@@ -1070,7 +1070,7 @@ impl PolarisMarket {
         let m = load_market(&env)?;
         Self::check_settlement_ready(&env, &m)?;
         Ok(SettlementPreview::new(
-            Self::reflector_settlement_price(&env, &m)?,
+            Self::reflector_settlement_price(&env, &m)?.0,
             m.strike_price,
         ))
     }
@@ -1087,9 +1087,10 @@ impl PolarisMarket {
     }
 
     /// Lazer verification + freshness + all corroboration legs, extracted
-    /// verbatim from `settle`. Returns the would-be final price in cents;
-    /// mutation happens only in `finalize_settlement`.
-    fn lazer_settlement_price(env: &Env, m: &Market, payload: &Bytes) -> Result<i128, Error> {
+    /// verbatim from `settle`. Returns the would-be final price in cents and
+    /// the timestamp (unix seconds) of the print it came from; mutation
+    /// happens only in `finalize_settlement`.
+    fn lazer_settlement_price(env: &Env, m: &Market, payload: &Bytes) -> Result<(i128, u64), Error> {
         let now = env.ledger().timestamp();
         let client = PythLazerClient::new(env, &m.lazer_contract);
         let verified = client
@@ -1138,7 +1139,7 @@ impl PolarisMarket {
                 .map_err(Self::map_redstone_error)?;
         }
 
-        Ok(final_cents)
+        Ok((final_cents, feed_ts_secs))
     }
 
     /// A second, independent settlement path for when no Pyth Lazer
@@ -1163,15 +1164,15 @@ impl PolarisMarket {
     pub fn settle_via_reflector(env: Env) -> Result<(), Error> {
         let mut m = load_market(&env)?;
         Self::check_settlement_ready(&env, &m)?;
-        let final_cents = Self::reflector_settlement_price(&env, &m)?;
-        Self::finalize_settlement(&env, &mut m, final_cents, SettlementSource::Reflector);
+        let (final_cents, price_ts) = Self::reflector_settlement_price(&env, &m)?;
+        Self::finalize_settlement(&env, &mut m, final_cents, price_ts, SettlementSource::Reflector);
         Ok(())
     }
 
     /// Reflector read + freshness + decimals-pin + RedStone corroboration,
     /// extracted verbatim from `settle_via_reflector`. Returns the would-be
     /// final price in cents; no state is touched until `finalize_settlement`.
-    fn reflector_settlement_price(env: &Env, m: &Market) -> Result<i128, Error> {
+    fn reflector_settlement_price(env: &Env, m: &Market) -> Result<(i128, u64), Error> {
         let now = env.ledger().timestamp();
         let client = Sep40Client::new(env, &m.reflector.contract);
         let price = client.lastprice(&m.reflector.asset).ok_or(Error::ReflectorPriceUnavailable)?;
@@ -1213,7 +1214,7 @@ impl PolarisMarket {
                 .map_err(Self::map_redstone_error)?;
         }
 
-        Ok(final_cents)
+        Ok((final_cents, price.timestamp))
     }
 
     /// Maps the optional RedStone leg's `OracleCheckError` to this
@@ -1238,6 +1239,7 @@ impl PolarisMarket {
         env: &Env,
         m: &mut Market,
         final_cents: i128,
+        price_ts: u64,
         source: SettlementSource,
     ) {
         m.final_price = final_cents;
@@ -1251,7 +1253,7 @@ impl PolarisMarket {
 
         save_market(env, m);
         env.events()
-            .publish((symbol_short!("settle"),), (m.status, final_cents, source));
+            .publish((symbol_short!("settle"),), (m.status, final_cents, source, price_ts));
     }
 
     /// Permissionless liveness backstop: if nobody ever settles, anyone can
