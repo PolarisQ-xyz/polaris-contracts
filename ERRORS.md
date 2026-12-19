@@ -32,7 +32,7 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 15 | `InvalidPayload` | Malformed oracle update payload | `settle` | "Invalid price update." |
 | 16 | `FeedNotFound` | Feed id not present in update | `settle` | "Price feed not found in update." |
 | 17 | `StalePrice` | Price older than freshness window | `settle` | "Price update is stale." |
-| 18 | `FuturePrice` | Price timestamped in the future | `settle` | "Price update timestamp is invalid." |
+| 18 | `FuturePrice` | Price timestamped after `expiry` | `settle` | "Price update timestamp is invalid." |
 | 19 | `GracePeriodNotElapsed` | `cancel` before `expiry + grace` | `cancel` | "Grace period has not elapsed." |
 | 20 | `AlreadyFinalized` | Market already resolved/cancelled | `settle`, `cancel` | "Market is already finalized." |
 | 21 | `NotFinalized` | Market not yet resolved/cancelled | `redeem` | "Market is not finalized yet." |

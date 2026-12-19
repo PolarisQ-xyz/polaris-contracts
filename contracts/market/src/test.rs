@@ -1114,6 +1114,34 @@ fn settle_rejects_stale_price() {
 }
 
 #[test]
+fn settle_accepts_a_print_exactly_at_expiry() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    h.env.ledger().set_timestamp(h.expiry + 400);
+    let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.expiry * 1_000_000);
+    let bytes = Bytes::from_slice(&h.env, &payload);
+    set_reflector_price_cents(&h, 1_000_000);
+    client.settle(&bytes);
+    assert_eq!(client.get_market().status, MarketStatus::ResolvedYes);
+    assert_solvent(&h);
+}
+
+#[test]
+fn settle_rejects_a_print_one_second_after_expiry_even_within_the_freshness_window() {
+    // The caller picks the payload, so a print after expiry (here 1s after,
+    // well inside PRICE_FRESHNESS_WINDOW_SECS) must not be usable.
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    h.env.ledger().set_timestamp(h.expiry + 400);
+    let payload = build_payload(FEED_ID, 10_000_00000000, -8, (h.expiry + 1) * 1_000_000);
+    let bytes = Bytes::from_slice(&h.env, &payload);
+    set_reflector_price_cents(&h, 1_000_000);
+    assert_eq!(client.try_preview_settlement(&bytes), Err(Ok(Error::FuturePrice)));
+    assert_eq!(client.try_settle(&bytes), Err(Ok(Error::FuturePrice)));
+    assert_eq!(client.get_market().status, MarketStatus::Open);
+}
+
+#[test]
 fn settle_accepts_fresh_payload_level_timestamp_when_feed_omits_its_own() {
     // Fallback branch: the feed carries no `feed_update_timestamp`, so
     // `settle` must trust the payload-level `verified.timestamp` instead.

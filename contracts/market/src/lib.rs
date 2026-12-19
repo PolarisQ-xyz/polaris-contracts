@@ -1113,7 +1113,7 @@ impl PolarisMarket {
         if feed_ts_secs.saturating_add(PRICE_FRESHNESS_WINDOW_SECS) < m.expiry {
             return Err(Error::StalePrice);
         }
-        if feed_ts_secs > m.expiry.saturating_add(PRICE_FRESHNESS_WINDOW_SECS) {
+        if feed_ts_secs > m.expiry {
             return Err(Error::FuturePrice);
         }
 

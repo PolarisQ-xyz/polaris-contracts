@@ -142,8 +142,10 @@ the trigger for revisiting it are recorded in
   side.
 - **`settle(payload)`** — permissionless once expiry has passed. Verifies
   the Pyth Lazer payload on-chain via `pyth-lazer-stellar-sdk`, reads the
-  configured feed, checks the price is timestamped within ±5 minutes of
-  expiry, and marks the winning side (`>=` strike → YES, inclusive).
+  configured feed, checks the price is timestamped at or before expiry and no
+  more than 5 minutes before it (a post-expiry print is rejected with
+  `FuturePrice`, so the caller can't pick a favourable print after expiry),
+  and marks the winning side (`>=` strike → YES, inclusive).
 - **`settle_via_reflector()`** — a second, payload-free settlement path for
   when no Lazer access is configured at all; see
   [A second settlement path](#a-second-settlement-path-settle_via_reflector)
