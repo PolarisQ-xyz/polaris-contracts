@@ -100,14 +100,20 @@
 //!
 //! Real WebAuthn deployments must track and reject replayed authenticator
 //! `signCount` values (clone detection) and typically support multiple
-//! registered signers per wallet with revocation. This build stores exactly
-//! one public key and one trusted origin, set once at `init`, with no
-//! rotation — enough to demonstrate the passkey-as-Soroban-signer
-//! mechanism, not a production account-recovery story. A future frontend
-//! domain change (this project has already moved domains more than once)
-//! means a new factory deployment pinned to the new origin, same pattern
-//! already used for this project's other no-rotation gaps (see this
-//! repo's vault admin-rotation issue) — existing wallets keep running
+//! registered signers per wallet with revocation. This build stores one
+//! trusted origin set once at `init`, and one public key that can only be
+//! replaced through social recovery (below). Lost-passkey recovery:
+//! `set_guardians` (owner-only) registers an M-of-N guardian set and a delay;
+//! `propose_recovery` needs M guardian auths, and `finalize_recovery` swaps
+//! the key only after the delay, during which the owner's passkey can
+//! `cancel_recovery`. Guardians never touch the WebAuthn path — `__check_auth`
+//! is unchanged. Wallets deployed before this wasm have no guardians and no
+//! recovery path; they need a new factory deployment.
+//!
+//! A future frontend domain change (this project has already moved domains
+//! more than once) means a new factory deployment pinned to the new origin,
+//! same pattern already used for this project's other no-rotation gaps (see
+//! this repo's vault admin-rotation issue) — existing wallets keep running
 //! their original wasm, bound to their original origin, unaffected.
 //!
 //! ## Accepted `clientDataJSON` shapes (and deliberate rejections)
@@ -134,8 +140,8 @@
 
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
-    contract, contracterror, contractimpl, crypto::Hash, symbol_short, Bytes, BytesN, Env, Symbol,
-    Vec,
+    contract, contracterror, contractimpl, crypto::Hash, symbol_short, Address, Bytes, BytesN,
+    Env, Symbol, Vec,
 };
 
 mod base64_url;
@@ -146,6 +152,13 @@ mod test;
 const STORAGE_KEY_PK: Symbol = symbol_short!("pk");
 const STORAGE_KEY_ORIGIN: Symbol = symbol_short!("origin");
 const STORAGE_KEY_RP_ID_HASH: Symbol = symbol_short!("rpidhash");
+const STORAGE_KEY_GUARDIANS: Symbol = symbol_short!("guardians");
+const STORAGE_KEY_THRESHOLD: Symbol = symbol_short!("threshold");
+const STORAGE_KEY_DELAY: Symbol = symbol_short!("delay");
+const STORAGE_KEY_RECOVERY: Symbol = symbol_short!("recovery");
+/// Upper bound on the guardian set, so the O(n²) duplicate check and the
+/// per-recovery approver loop stay cheap.
+const MAX_GUARDIANS: u32 = 16;
 /// Same bump window `contracts/market`/`contracts/perpetual` use — see
 /// #11: unlike those two (bumped as a side effect of every trade), this
 /// contract is only ever touched by `init` (once) and `__check_auth`
@@ -172,6 +185,13 @@ pub enum Error {
     OriginMismatch = 5,
     TypeMismatch = 6,
     InvalidPublicKey = 7,
+    NoGuardians = 8,
+    InvalidGuardianConfig = 9,
+    NotAGuardian = 10,
+    DuplicateApprover = 11,
+    InsufficientApprovals = 12,
+    NoPendingRecovery = 13,
+    RecoveryNotReady = 14,
 }
 
 #[contract]
@@ -236,6 +256,148 @@ impl SmartWallet {
             .get(&STORAGE_KEY_RP_ID_HASH)
             .ok_or(Error::NotInitialized)
     }
+
+    /// Sets the social-recovery guardian set: `threshold` of `guardians` must
+    /// approve a `propose_recovery`, and the new key only takes effect
+    /// `delay_ledgers` after that proposal. Owner-only — `require_auth` on the
+    /// wallet's own address goes through the passkey `__check_auth` path, so
+    /// guardians can't be swapped without the passkey. Clears any pending
+    /// recovery, so a proposal made under the old guardian set dies with it.
+    pub fn set_guardians(
+        env: Env,
+        guardians: Vec<Address>,
+        threshold: u32,
+        delay_ledgers: u32,
+    ) -> Result<(), Error> {
+        env.current_contract_address().require_auth();
+        if !env.storage().instance().has(&STORAGE_KEY_PK) {
+            return Err(Error::NotInitialized);
+        }
+        let n = guardians.len();
+        if n == 0 || n > MAX_GUARDIANS || threshold == 0 || threshold > n || delay_ledgers == 0 {
+            return Err(Error::InvalidGuardianConfig);
+        }
+        for i in 0..n {
+            let g = guardians.get(i).ok_or(Error::InvalidGuardianConfig)?;
+            for j in (i + 1)..n {
+                if guardians.get(j).ok_or(Error::InvalidGuardianConfig)? == g {
+                    return Err(Error::InvalidGuardianConfig);
+                }
+            }
+        }
+        env.storage().instance().set(&STORAGE_KEY_GUARDIANS, &guardians);
+        env.storage().instance().set(&STORAGE_KEY_THRESHOLD, &threshold);
+        env.storage().instance().set(&STORAGE_KEY_DELAY, &delay_ledgers);
+        env.storage().instance().remove(&STORAGE_KEY_RECOVERY);
+        touch(&env);
+        Ok(())
+    }
+
+    /// Starts a recovery to `new_public_key`. Needs `threshold` distinct
+    /// guardians to authorize this invocation (each via `require_auth`).
+    /// Replaces any pending proposal. Anyone may submit it; the guardians'
+    /// auth entries are what matter. Takes effect via `finalize_recovery`
+    /// after the delay, during which the owner's passkey can `cancel_recovery`.
+    pub fn propose_recovery(
+        env: Env,
+        new_public_key: BytesN<65>,
+        approvers: Vec<Address>,
+    ) -> Result<(), Error> {
+        if new_public_key.get(0) != Some(0x04) {
+            return Err(Error::InvalidPublicKey);
+        }
+        let guardians: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&STORAGE_KEY_GUARDIANS)
+            .ok_or(Error::NoGuardians)?;
+        let threshold: u32 = env
+            .storage()
+            .instance()
+            .get(&STORAGE_KEY_THRESHOLD)
+            .ok_or(Error::NoGuardians)?;
+        let delay: u32 = env
+            .storage()
+            .instance()
+            .get(&STORAGE_KEY_DELAY)
+            .ok_or(Error::NoGuardians)?;
+
+        // Validate membership and uniqueness before any `require_auth`, so a
+        // bad approver list fails with a typed error rather than a host trap.
+        let m = approvers.len();
+        for i in 0..m {
+            let a = approvers.get(i).ok_or(Error::NotAGuardian)?;
+            let mut is_guardian = false;
+            for g in guardians.iter() {
+                if g == a {
+                    is_guardian = true;
+                    break;
+                }
+            }
+            if !is_guardian {
+                return Err(Error::NotAGuardian);
+            }
+            for j in (i + 1)..m {
+                if approvers.get(j).ok_or(Error::NotAGuardian)? == a {
+                    return Err(Error::DuplicateApprover);
+                }
+            }
+        }
+        if m < threshold {
+            return Err(Error::InsufficientApprovals);
+        }
+        for a in approvers.iter() {
+            a.require_auth();
+        }
+
+        let pending = PendingRecovery {
+            public_key: new_public_key,
+            ready_ledger: env.ledger().sequence().saturating_add(delay),
+        };
+        env.storage().instance().set(&STORAGE_KEY_RECOVERY, &pending);
+        touch(&env);
+        env.events()
+            .publish((symbol_short!("rec_prop"),), pending.ready_ledger);
+        Ok(())
+    }
+
+    /// Owner-only: drops a pending recovery during its delay window.
+    pub fn cancel_recovery(env: Env) -> Result<(), Error> {
+        env.current_contract_address().require_auth();
+        env.storage().instance().remove(&STORAGE_KEY_RECOVERY);
+        touch(&env);
+        Ok(())
+    }
+
+    /// Permissionless once the delay has elapsed: installs the proposed key.
+    /// Safe to leave open because the guardians already authorized the
+    /// proposal and the owner had the full delay to cancel it.
+    pub fn finalize_recovery(env: Env) -> Result<(), Error> {
+        let pending: PendingRecovery = env
+            .storage()
+            .instance()
+            .get(&STORAGE_KEY_RECOVERY)
+            .ok_or(Error::NoPendingRecovery)?;
+        if env.ledger().sequence() < pending.ready_ledger {
+            return Err(Error::RecoveryNotReady);
+        }
+        env.storage()
+            .instance()
+            .set(&STORAGE_KEY_PK, &pending.public_key);
+        env.storage().instance().remove(&STORAGE_KEY_RECOVERY);
+        touch(&env);
+        env.events()
+            .publish((symbol_short!("rec_done"),), pending.public_key);
+        Ok(())
+    }
+}
+
+/// A recovery proposal waiting out its delay. Stored under `recovery`.
+#[derive(Clone)]
+#[soroban_sdk::contracttype]
+pub struct PendingRecovery {
+    pub public_key: BytesN<65>,
+    pub ready_ledger: u32,
 }
 
 /// The WebAuthn assertion, passed by the caller as this account's
