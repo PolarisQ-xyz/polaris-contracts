@@ -708,6 +708,65 @@ fn pause_requires_admin_auth() {
     assert_eq!(auths[0].0, h.admin);
 }
 
+#[test]
+fn set_fee_curve_rejects_any_increase_and_leaves_the_curve_untouched() {
+    let h = setup(1_000_000, 10_000); // base=100, min=20
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+
+    // Lowering both bounds is allowed, and requires the admin's auth.
+    client.set_fee_curve(&80, &10);
+    let auths = h.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, h.admin);
+    let m = client.get_market();
+    assert_eq!((m.base_fee_bps, m.min_fee_bps), (80, 10));
+    assert_eq!(client.get_fee(), 80); // fresh market: fee == base
+
+    // Raising either bound is rejected and leaves the curve where it was.
+    assert_eq!(client.try_set_fee_curve(&90, &10), Err(Ok(Error::FeeIncreaseNotAllowed)));
+    assert_eq!(client.try_set_fee_curve(&80, &15), Err(Ok(Error::FeeIncreaseNotAllowed)));
+    // An inverted curve is InvalidFeeBps, checked before the increase rule.
+    assert_eq!(client.try_set_fee_curve(&50, &60), Err(Ok(Error::InvalidFeeBps)));
+    let m = client.get_market();
+    assert_eq!((m.base_fee_bps, m.min_fee_bps), (80, 10));
+    assert_eq!(client.get_fee(), 80);
+
+    // Not `Open` any more: refused, no curve left to adjust.
+    h.env.ledger().set_timestamp(h.expiry + h.grace + 1);
+    client.cancel();
+    assert_eq!(
+        client.try_set_fee_curve(&40, &5),
+        Err(Ok(Error::MarketSettledOrCancelled))
+    );
+}
+
+/// Brute-forces the monotonicity argument in `set_fee_curve`'s doc comment
+/// against the shared curve math: for every decrease-only change over a grid
+/// of curves, the new fee never exceeds the old one at any `total_supply`.
+/// `initial_liquidity` is odd so the floor division is actually exercised.
+#[test]
+fn a_decrease_only_change_never_charges_more_at_any_total_supply() {
+    let initial_liquidity: i128 = 997;
+    let bounds = [0u32, 1, 20, 100, 1000];
+    let curves: std::vec::Vec<(u32, u32)> = bounds
+        .iter()
+        .flat_map(|&base| bounds.iter().filter(move |&&min| min <= base).map(move |&min| (base, min)))
+        .collect();
+
+    for &(old_base, old_min) in &curves {
+        for &(new_base, new_min) in curves.iter().filter(|(b, m)| *b <= old_base && *m <= old_min) {
+            for total_supply in initial_liquidity..=initial_liquidity * 20 {
+                let old = polaris_ctf_math::effective_fee_bps(old_base, old_min, initial_liquidity, total_supply);
+                let new = polaris_ctf_math::effective_fee_bps(new_base, new_min, initial_liquidity, total_supply);
+                assert!(
+                    new <= old,
+                    "({old_base},{old_min}) -> ({new_base},{new_min}) charged {new} > {old} at total_supply {total_supply}"
+                );
+            }
+        }
+    }
+}
+
 /// Issue #107: `mock_all_auths()` auto-approves every address, so a
 /// `require_auth()` on the *wrong* address (e.g. `treasury` instead of
 /// `user`) would still pass every other test in this file. These assert the

@@ -248,6 +248,9 @@ pub enum Error {
     /// `accept_admin` after the proposal's `ADMIN_PROPOSAL_TTL_SECS` window
     /// has closed. The proposer must call `propose_admin` again.
     ProposalExpired = 42,
+    /// `set_fee_curve` would have raised either bound of the fee curve. The
+    /// curve can only be lowered after trading has started (#42).
+    FeeIncreaseNotAllowed = 43,
 }
 
 /// A pending admin rotation. Stored under `DataKey::PendingAdminProposal`.
@@ -873,6 +876,36 @@ impl PolarisMarket {
 
     pub fn get_admin(env: Env) -> Result<Address, Error> {
         Ok(load_market(&env)?.admin)
+    }
+
+    /// Admin-gated, **decrease-only** fee-curve adjustment (#42). Either bound
+    /// may be lowered, never raised. With `r = initial_liquidity / total_supply`
+    /// in `(0, 1]` the fee is `min + floor((base - min) * r)`, which is
+    /// non-decreasing in both bounds even with floor rounding. So lowering both
+    /// can never charge any trade more than the old curve did at the same
+    /// `total_supply`. Raising a bound could add a house edge after people had
+    /// already traded. Emits `fee_set` with `(old_base, old_min, new_base, new_min)`.
+    /// `Open` only: once the market has resolved or been cancelled there is
+    /// no curve left to adjust.
+    pub fn set_fee_curve(env: Env, base_fee_bps: u32, min_fee_bps: u32) -> Result<(), Error> {
+        let mut m = load_market(&env)?;
+        require_admin(&env, &m.admin)?;
+        if m.status != MarketStatus::Open {
+            return Err(Error::MarketSettledOrCancelled);
+        }
+        if min_fee_bps > base_fee_bps {
+            return Err(Error::InvalidFeeBps);
+        }
+        if base_fee_bps > m.base_fee_bps || min_fee_bps > m.min_fee_bps {
+            return Err(Error::FeeIncreaseNotAllowed);
+        }
+        let (old_base, old_min) = (m.base_fee_bps, m.min_fee_bps);
+        m.base_fee_bps = base_fee_bps;
+        m.min_fee_bps = min_fee_bps;
+        save_market(&env, &m);
+        env.events()
+            .publish((symbol_short!("fee_set"),), (old_base, old_min, base_fee_bps, min_fee_bps));
+        Ok(())
     }
 
     /// Lock `amount` collateral, mint `amount` YES + `amount` NO to `user`.
