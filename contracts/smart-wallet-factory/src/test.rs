@@ -81,7 +81,7 @@ fn is_deployed_is_false_before_deploy_and_true_after() {
 #[test]
 fn resolve_differs_for_different_keys() {
     let env = Env::default();
-    let factory_id = env.register(SmartWalletFactory, ());
+    let (factory_id, _) = setup(&env);
     let client = SmartWalletFactoryClient::new(&env, &factory_id);
 
     let addr1 = client.resolve(&sample_pk(&env, 1));
@@ -239,7 +239,7 @@ fn constructor_stores_the_admin() {
 }
 
 #[test]
-fn get_admin_before_initialize_rejected() {
+fn constructed_factory_is_immediately_usable() {
     let env = Env::default();
     env.mock_all_auths();
     // A factory can no longer be registered unconfigured: the constructor
@@ -255,41 +255,67 @@ fn get_admin_before_initialize_rejected() {
 }
 
 #[test]
-fn double_initialize_rejected() {
+fn constructor_cannot_be_rerun_to_repin_config() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (factory_id, wasm_hash) = setup(&env);
+    let client = SmartWalletFactoryClient::new(&env, &factory_id);
+    let original_admin = client.get_admin();
+
+    // The constructor is the only setup path and runs exactly once, at
+    // deploy time. Invoking it again on a live factory must fail and must
+    // not replace the admin.
+    use soroban_sdk::IntoVal as _;
+    let other_admin = Address::generate(&env);
+    let rerun: Result<(), _> = env.try_invoke_contract(
+        &factory_id,
+        &soroban_sdk::Symbol::new(&env, "__constructor"),
+        soroban_sdk::vec![
+            &env,
+            other_admin.into_val(&env),
+            wasm_hash.into_val(&env),
+            test_origin(&env).into_val(&env),
+        ],
+    );
+    assert!(rerun.is_err(), "constructor must not be re-runnable");
+    assert_eq!(client.get_admin(), original_admin);
+}
+
+#[test]
+fn constructor_requires_the_admins_own_authorization() {
+    // No env.mock_all_auths() here — the point is that *nothing* is
+    // pre-authorized, so the constructor must fail rather than silently
+    // succeeding for an admin whose signature was never actually provided.
+    let env = Env::default();
+    let wasm_hash = env.deployer().upload_contract_wasm(SMART_WALLET_WASM);
+    let admin = Address::generate(&env);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.register(SmartWalletFactory, (&admin, &wasm_hash, &test_origin(&env)));
+    }));
+    assert!(result.is_err(), "constructor without the admin's authorization must fail, not succeed");
+}
+
+// ---------- origin validation at construction ----------
+
+/// Registers a factory with `origin` and reports whether the constructor
+/// accepted it. `env.register` panics when the constructor returns an error,
+/// so a panic here means the origin was rejected.
+fn constructor_accepts(origin: &[u8]) -> bool {
     let env = Env::default();
     env.mock_all_auths();
     let wasm_hash = env.deployer().upload_contract_wasm(SMART_WALLET_WASM);
     let admin = Address::generate(&env);
-    let factory_id = env.register(SmartWalletFactory, (&admin, &wasm_hash, &test_origin(&env)));
-    let client = SmartWalletFactoryClient::new(&env, &factory_id);
+    let origin = Bytes::from_slice(&env, origin);
 
-    // No `initialize` entrypoint exists any more (#95) — the constructor is
-    // the only setup path, and it runs exactly once, at deploy time.
-    let result = client.try_initialize(&admin, &wasm_hash, &test_origin(&env));
-    assert!(result.is_err(), "initialize must no longer be callable");
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.register(SmartWalletFactory, (&admin, &wasm_hash, &origin));
+    }))
+    .is_ok()
 }
 
 #[test]
-fn initialize_requires_the_admins_own_authorization() {
-    // No env.mock_all_auths() here — the point is that *nothing* is
-    // pre-authorized, so initialize must fail rather than silently
-    // succeeding for an admin whose signature was never actually provided.
-    let env = Env::default();
-    let factory_id = env.register(SmartWalletFactory, ());
-    let wasm_hash = env.deployer().upload_contract_wasm(SMART_WALLET_WASM);
-    let admin = Address::generate(&env);
-    let client = SmartWalletFactoryClient::new(&env, &factory_id);
-
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.initialize(&admin, &wasm_hash, &test_origin(&env))
-    }));
-    assert!(result.is_err(), "initialize without the admin's authorization must fail, not succeed");
-}
-
-// ---------- origin validation at initialize() ----------
-
-#[test]
-fn initialize_accepts_well_formed_origins() {
+fn constructor_accepts_well_formed_origins() {
     let accepted: [&[u8]; 5] = [
         b"https://polaris-frontend-iota.vercel.app",
         b"https://polaris.xyz",
@@ -298,23 +324,16 @@ fn initialize_accepts_well_formed_origins() {
         b"http://localhost:8080",
     ];
     for origin in accepted {
-        let env = Env::default();
-        env.mock_all_auths();
-        let factory_id = env.register(SmartWalletFactory, ());
-        let wasm_hash = env.deployer().upload_contract_wasm(SMART_WALLET_WASM);
-        let admin = Address::generate(&env);
-        let client = SmartWalletFactoryClient::new(&env, &factory_id);
-        let origin = Bytes::from_slice(&env, origin);
-        assert_eq!(
-            client.try_initialize(&admin, &wasm_hash, &origin),
-            Ok(Ok(())),
-            "origin should be accepted"
+        assert!(
+            constructor_accepts(origin),
+            "origin should be accepted: {}",
+            std::string::String::from_utf8_lossy(origin)
         );
     }
 }
 
 #[test]
-fn initialize_rejects_malformed_origins() {
+fn constructor_rejects_malformed_origins() {
     let rejected: [&[u8]; 10] = [
         b"",
         b"https://",
@@ -328,17 +347,10 @@ fn initialize_rejects_malformed_origins() {
         b"https://user@polaris.xyz",
     ];
     for origin in rejected {
-        let env = Env::default();
-        env.mock_all_auths();
-        let factory_id = env.register(SmartWalletFactory, ());
-        let wasm_hash = env.deployer().upload_contract_wasm(SMART_WALLET_WASM);
-        let admin = Address::generate(&env);
-        let client = SmartWalletFactoryClient::new(&env, &factory_id);
-        let origin = Bytes::from_slice(&env, origin);
-        assert_eq!(
-            client.try_initialize(&admin, &wasm_hash, &origin),
-            Err(Ok(Error::InvalidOrigin)),
-            "origin should be rejected"
+        assert!(
+            !constructor_accepts(origin),
+            "origin should be rejected: {}",
+            std::string::String::from_utf8_lossy(origin)
         );
     }
 }

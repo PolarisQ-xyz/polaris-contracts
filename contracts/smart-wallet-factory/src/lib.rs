@@ -151,14 +151,15 @@ impl SmartWalletFactory {
     ///
     /// `admin` is whoever controls this factory's configuration — not a
     /// role any deployed wallet answers to, just the authority to set this
-    /// once. Must run before `deploy` will do anything.
+    /// once. Runs atomically at deploy time, so `deploy` never observes an
+    /// unconfigured factory.
     ///
     /// `origin` must be a bare `https://host[:port]` (or
     /// `http://localhost[:port]` for local dev) — no trailing slash, no
     /// path. Anything else is rejected with `InvalidOrigin`, since a
     /// malformed origin would be baked into every wallet this factory ever
     /// deploys and permanently fail `__check_auth`'s origin comparison.
-    pub fn initialize(env: Env, admin: Address, wasm_hash: BytesN<32>, origin: Bytes) -> Result<(), Error> {
+    pub fn __constructor(env: Env, admin: Address, wasm_hash: BytesN<32>, origin: Bytes) -> Result<(), Error> {
         admin.require_auth();
         if env.storage().instance().has(&STORAGE_KEY_WASM_HASH) {
             return Err(Error::AlreadyInitialized);
@@ -168,6 +169,7 @@ impl SmartWalletFactory {
         env.storage().instance().set(&STORAGE_KEY_ORIGIN, &origin);
         env.storage().instance().set(&STORAGE_KEY_ADMIN, &admin);
         touch(&env);
+        Ok(())
     }
 
     /// The admin this factory was constructed with — the authority that

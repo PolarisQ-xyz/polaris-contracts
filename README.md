@@ -491,7 +491,7 @@ real browser assertion.
 
 ### Factory origin format
 
-`initialize(admin, wasm_hash, origin)` pins the relying-party origin every
+`__constructor(admin, wasm_hash, origin)` pins the relying-party origin every
 wallet this factory deploys will accept signatures from, so it must be a
 bare scheme + authority: `https://host[:port]`, or `http://localhost[:port]`
 for local development. No trailing slash, no path, no query/fragment, no
@@ -578,7 +578,7 @@ Fixed by storing an `origin` at `init()` time (alongside the public key,
 same fixed-for-the-wallet's-lifetime treatment) and requiring
 `client_data_json.type == "webauthn.get"` and `.origin == stored_origin` in
 `__check_auth`. `origin` is pinned once at **factory** setup
-(`initialize(admin, wasm_hash, origin)`), not a `deploy()`-time caller
+(`__constructor(admin, wasm_hash, origin)`), not a `deploy()`-time caller
 parameter — `deploy` is deliberately unauthenticated, so a caller-chosen
 origin would let anyone front-run a victim's own deploy call and
 permanently brick their wallet with a wrong origin before they ever use
@@ -622,7 +622,7 @@ address. Nothing on-chain links the two; the mapping is the backend's job.
 | G1 | `C…` (first deployed) | wallet wasm v1 | `https://app.polaris.xyz` |
 | G2 | `C…` (redeployed) | wallet wasm v2 | `https://app.polaris.xyz` |
 
-`initialize(admin, wasm_hash, origin)` is one-time and there is no setter for
+`__constructor(admin, wasm_hash, origin)` runs once, at deploy, and there is no setter for
 either value (see the decision below), so a generation's `(wasm_hash,
 origin)` pair is immutable for that factory's whole life. Changing either
 means deploying a new factory — a new generation — not editing the old one.
@@ -702,7 +702,7 @@ means deploying a new factory — a new generation — not editing the old one.
 
 If a factory's config must change, deploy a new factory and follow the
 migration procedure above. The only admin power over a factory is the
-one-time `initialize`.
+one-time `__constructor`.
 
 ## Wallet policy: what a passkey assertion authorizes
 
