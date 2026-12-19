@@ -88,6 +88,8 @@ pub enum Error {
 
 /// `https://` — the only scheme a real WebAuthn relying-party origin uses.
 const HTTPS_PREFIX: &[u8] = b"https://";
+/// `http://` — allowed only for `localhost`, see `LOCALHOST_PREFIX`.
+const HTTP_PREFIX: &[u8] = b"http://";
 /// `http://localhost` — allowed for local development only.
 const LOCALHOST_PREFIX: &[u8] = b"http://localhost";
 
@@ -112,21 +114,58 @@ fn starts_with(bytes: &Bytes, prefix: &[u8]) -> bool {
 /// permanently.
 fn validate_origin(origin: &Bytes) -> Result<(), Error> {
     let len = origin.len();
-    let host_start = if starts_with(origin, HTTPS_PREFIX) {
-        HTTPS_PREFIX.len() as u32
+    let (host_start, localhost_only) = if starts_with(origin, HTTPS_PREFIX) {
+        (HTTPS_PREFIX.len() as u32, false)
     } else if starts_with(origin, LOCALHOST_PREFIX) {
-        LOCALHOST_PREFIX.len() as u32
+        (HTTP_PREFIX.len() as u32, true)
     } else {
         return Err(Error::InvalidOrigin);
     };
-    if len <= host_start {
-        return Err(Error::InvalidOrigin);
-    }
+    // The host ends at the first `:` (the port separator), or at the end.
+    let mut host_end = len;
     for i in host_start..len {
-        let b = origin.get(i).ok_or(Error::InvalidOrigin)?;
-        let ok = b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':';
-        if !ok {
+        if origin.get(i) == Some(b':') {
+            host_end = i;
+            break;
+        }
+    }
+    if localhost_only {
+        // The prefix already fixes the host to `localhost`; anything after it
+        // (e.g. `http://localhost.attacker.com`) must be the port, not host.
+        if host_end != LOCALHOST_PREFIX.len() as u32 {
             return Err(Error::InvalidOrigin);
+        }
+    } else {
+        // Non-empty dot-separated labels of lowercase letters, digits and `-`.
+        let mut label_len = 0u32;
+        for i in host_start..host_end {
+            let b = origin.get(i).ok_or(Error::InvalidOrigin)?;
+            if b == b'.' {
+                if label_len == 0 {
+                    return Err(Error::InvalidOrigin);
+                }
+                label_len = 0;
+            } else if b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' {
+                label_len += 1;
+            } else {
+                return Err(Error::InvalidOrigin);
+            }
+        }
+        if label_len == 0 {
+            return Err(Error::InvalidOrigin);
+        }
+    }
+    // Optional port: exactly one `:` followed by 1-5 digits.
+    if host_end < len {
+        let digits = len - host_end - 1;
+        if digits == 0 || digits > 5 {
+            return Err(Error::InvalidOrigin);
+        }
+        for i in host_end + 1..len {
+            let b = origin.get(i).ok_or(Error::InvalidOrigin)?;
+            if !b.is_ascii_digit() {
+                return Err(Error::InvalidOrigin);
+            }
         }
     }
     Ok(())
