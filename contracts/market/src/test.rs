@@ -250,7 +250,15 @@ fn set_reflector_price_cents(h: &Harness, cents: i128) {
     let client = mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id);
     let price = cents * 10i128.pow(REFLECTOR_DECIMALS - 2);
     let asset = default_reflector_config(&h.env, &h.reflector_id).asset;
-    client.set_price(&asset, &price, &h.env.ledger().timestamp());
+    client.set_price(&asset, &price, &last_reflector_boundary(h));
+}
+
+/// The Reflector resolution boundary `settle_via_reflector` reads: the last
+/// multiple of `resolution` at or before both `now` and `expiry`.
+fn last_reflector_boundary(h: &Harness) -> u64 {
+    let t = h.env.ledger().timestamp().min(h.expiry);
+    let res = REFLECTOR_RESOLUTION_SECS as u64;
+    t - t % res
 }
 
 /// Same conversion as `set_reflector_price_cents`, for the RedStone leg —
@@ -293,6 +301,7 @@ mod mock_sep40 {
     use soroban_sdk::{contract, contractimpl, symbol_short, Env, Map};
 
     const PRICES_KEY: soroban_sdk::Symbol = symbol_short!("px");
+    const HISTORY_KEY: soroban_sdk::Symbol = symbol_short!("hist");
     const DECIMALS_KEY: soroban_sdk::Symbol = symbol_short!("dec");
     const RESOLUTION_KEY: soroban_sdk::Symbol = symbol_short!("res");
 
@@ -304,17 +313,24 @@ mod mock_sep40 {
         /// Keyed by `asset`, like the real SEP-40 providers — a price set for
         /// one asset is invisible to `lastprice` for any other, so a
         /// mis-configured `OracleFeedConfig.asset` fails a test instead of
-        /// silently passing.
+        /// silently passing. Every print is also retained by `(asset,
+        /// timestamp)` so `price` can return an earlier one, as Reflector does.
         pub fn set_price(env: Env, asset: Asset, price: i128, timestamp: u64) {
             let mut prices = Self::prices(&env);
-            prices.set(asset, (price, timestamp));
+            prices.set(asset.clone(), (price, timestamp));
             env.storage().instance().set(&PRICES_KEY, &prices);
+            let mut history = Self::history(&env);
+            let mut by_time = history.get(asset.clone()).unwrap_or_else(|| Map::new(&env));
+            by_time.set(timestamp, price);
+            history.set(asset, by_time);
+            env.storage().instance().set(&HISTORY_KEY, &history);
         }
 
         /// Clears every asset's price — the mock is a single shared instance,
         /// so "no price yet" is a whole-contract state, not a per-asset one.
         pub fn set_none(env: Env) {
             env.storage().instance().remove(&PRICES_KEY);
+            env.storage().instance().remove(&HISTORY_KEY);
         }
 
         /// Defaults to `REFLECTOR_DECIMALS` until overridden — lets a test
@@ -334,6 +350,15 @@ mod mock_sep40 {
             Self::prices(&env).get(asset).map(|(price, timestamp)| PriceData { price, timestamp })
         }
 
+        /// Exact-timestamp lookup, matching SEP-40: `None` unless a print was
+        /// set at precisely `timestamp` for `asset`.
+        pub fn price(env: Env, asset: Asset, timestamp: u64) -> Option<PriceData> {
+            Self::history(&env)
+                .get(asset)
+                .and_then(|by_time| by_time.get(timestamp))
+                .map(|price| PriceData { price, timestamp })
+        }
+
         pub fn decimals(env: Env) -> u32 {
             env.storage().instance().get(&DECIMALS_KEY).unwrap_or(super::REFLECTOR_DECIMALS)
         }
@@ -344,6 +369,10 @@ mod mock_sep40 {
 
         fn prices(env: &Env) -> Map<Asset, (i128, u64)> {
             env.storage().instance().get(&PRICES_KEY).unwrap_or_else(|| Map::new(env))
+        }
+
+        fn history(env: &Env) -> Map<Asset, Map<u64, i128>> {
+            env.storage().instance().get(&HISTORY_KEY).unwrap_or_else(|| Map::new(env))
         }
     }
 }
@@ -1508,10 +1537,10 @@ fn preview_settlement_reports_why_it_cannot_resolve_yet() {
     );
 
     h.env.ledger().set_timestamp(h.expiry);
-    // Reflector has no print yet — fails closed exactly as settle would.
+    // Reflector has no print at the boundary yet — fails closed exactly as settle would.
     assert_eq!(
         client.try_preview_settlement_via_reflector(),
-        Err(Ok(Error::ReflectorPriceUnavailable))
+        Err(Ok(Error::StalePrice))
     );
 }
 
@@ -1572,7 +1601,7 @@ fn settle_via_reflector_rejects_when_reflector_has_no_price_yet() {
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     h.env.ledger().set_timestamp(h.expiry);
     let res = client.try_settle_via_reflector();
-    assert_eq!(res, Err(Ok(Error::ReflectorPriceUnavailable)));
+    assert_eq!(res, Err(Ok(Error::StalePrice)));
     assert_eq!(client.get_market().status, MarketStatus::Open);
 }
 
@@ -1588,16 +1617,18 @@ fn settle_via_reflector_rejects_a_stale_price() {
         &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
         &stale_ts,
     );
+    // Only the print at the resolution boundary is read, so an old print
+    // elsewhere reads as "no price in the window" rather than a stale one.
     let res = client.try_settle_via_reflector();
-    assert_eq!(res, Err(Ok(Error::ReflectorPriceStale)));
+    assert_eq!(res, Err(Ok(Error::StalePrice)));
     assert_eq!(client.get_market().status, MarketStatus::Open);
 }
 
 #[test]
 fn settle_via_reflector_does_not_overflow_on_a_u64_max_adjacent_timestamp() {
-    // `price.timestamp + max_staleness_secs` used to trap the whole call on
-    // an oracle-supplied timestamp near `u64::MAX`; the comparison is now
-    // saturating, so this fails closed as merely stale instead.
+    // A print far in the future is never read: the market asks for the
+    // boundary at or before expiry, and this one is not there, so it fails
+    // closed as stale instead of tripping over the future timestamp.
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     h.env.ledger().set_timestamp(h.expiry);
@@ -1608,7 +1639,7 @@ fn settle_via_reflector_does_not_overflow_on_a_u64_max_adjacent_timestamp() {
         &(u64::MAX - 1),
     );
     let res = client.try_settle_via_reflector();
-    assert_eq!(res, Err(Ok(Error::ReflectorPriceStale)));
+    assert_eq!(res, Err(Ok(Error::StalePrice)));
     assert_eq!(client.get_market().status, MarketStatus::Open);
 }
 
@@ -1633,41 +1664,43 @@ fn settle_via_reflector_rejects_a_price_that_predates_expiry_by_more_than_the_fr
 }
 
 #[test]
-fn settle_via_reflector_rejects_a_price_timestamped_after_the_freshness_window() {
-    // Upper bound mirroring the Lazer path: a price timestamped more than
-    // PRICE_FRESHNESS_WINDOW_SECS *after expiry* must not settle the market,
-    // otherwise a caller could pick any post-expiry print during the grace
-    // window.
+fn settle_via_reflector_settles_on_the_boundary_print_even_after_later_prints_land() {
+    // Regression for the one-tick settlement window: Reflector keeps
+    // publishing after expiry, so `lastprice` is soon newer than expiry.
+    // The market must still settle on the last print at or before expiry,
+    // and must ignore the later print — here one that would flip the outcome.
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
-    let future_ts = h.expiry + PRICE_FRESHNESS_WINDOW_SECS + 1;
+    let res = REFLECTOR_RESOLUTION_SECS as u64;
+    let boundary = h.expiry - h.expiry % res;
+    assert_eq!(boundary, h.expiry - 100, "harness expiry sits 100s past a resolution boundary");
+    let asset = default_reflector_config(&h.env, &h.reflector_id).asset;
     let reflector_client = mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id);
-    reflector_client.set_price(
-        &default_reflector_config(&h.env, &h.reflector_id).asset,
-        &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
-        &future_ts,
-    );
-    h.env.ledger().set_timestamp(future_ts);
-    let res = client.try_settle_via_reflector();
-    assert_eq!(res, Err(Ok(Error::FuturePrice)));
-    assert_eq!(client.get_market().status, MarketStatus::Open);
+    reflector_client.set_price(&asset, &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)), &boundary);
+    reflector_client.set_price(&asset, &(999_900i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)), &(h.expiry + 200));
+
+    h.env.ledger().set_timestamp(h.expiry + 400);
+    client.settle_via_reflector();
+    let m = client.get_market();
+    assert_eq!(m.status, MarketStatus::ResolvedYes);
+    assert_eq!(m.final_price, 1_000_000);
+    assert_solvent(&h);
 }
 
 #[test]
-fn settle_via_reflector_accepts_a_price_at_the_freshness_window_edge() {
+fn settle_via_reflector_rejects_when_only_an_older_non_boundary_print_exists() {
+    // A print that is not at the last resolution boundary is not the
+    // settlement price, however close to expiry it sits.
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
-    let edge_ts = h.expiry + PRICE_FRESHNESS_WINDOW_SECS;
+    let asset = default_reflector_config(&h.env, &h.reflector_id).asset;
     let reflector_client = mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id);
-    reflector_client.set_price(
-        &default_reflector_config(&h.env, &h.reflector_id).asset,
-        &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
-        &edge_ts,
-    );
-    h.env.ledger().set_timestamp(edge_ts);
-    client.settle_via_reflector();
-    assert_eq!(client.get_market().status, MarketStatus::ResolvedYes);
-    assert_solvent(&h);
+    reflector_client.set_price(&asset, &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)), &(h.expiry - 400));
+    reflector_client.set_price(&asset, &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)), &(h.expiry + 200));
+    h.env.ledger().set_timestamp(h.expiry + 400);
+    let res = client.try_settle_via_reflector();
+    assert_eq!(res, Err(Ok(Error::StalePrice)));
+    assert_eq!(client.get_market().status, MarketStatus::Open);
 }
 
 #[test]
@@ -1680,7 +1713,7 @@ fn settle_via_reflector_rejects_decimals_drift_since_initialize() {
     reflector_client.set_price(
         &default_reflector_config(&h.env, &h.reflector_id).asset,
         &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
-        &h.expiry,
+        &last_reflector_boundary(&h),
     );
     let res = client.try_settle_via_reflector();
     assert_eq!(res, Err(Ok(Error::ReflectorDecimalsDriftedSinceInit)));

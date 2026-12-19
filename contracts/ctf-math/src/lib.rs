@@ -341,6 +341,10 @@ pub mod sep40 {
     #[soroban_sdk::contractclient(name = "Sep40Client")]
     pub trait Contract {
         fn lastprice(asset: Asset) -> Option<PriceData>;
+        /// The print timestamped exactly `timestamp` (SEP-40 `price`), not the
+        /// latest one — lets a settlement read the last resolution boundary
+        /// at or before expiry instead of whatever arrived after it.
+        fn price(asset: Asset, timestamp: u64) -> Option<PriceData>;
         fn decimals() -> u32;
         fn resolution() -> u32;
     }

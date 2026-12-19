@@ -74,7 +74,8 @@
 //! are rejected (`FuturePrice`) even though they are fresher — accepting
 //! them would let the caller pick any print in `[expiry, expiry + 300s]`
 //! and settle on whichever side of the strike they hold. `settle_via_reflector`
-//! enforces the identical bound on Reflector's `lastprice` timestamp.
+//! reads Reflector's print at the last resolution boundary `<= expiry` (SEP-40
+//! `price(asset, timestamp)`) and enforces the identical bound on it.
 
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Bytes, Env,
@@ -1174,26 +1175,25 @@ impl PolarisMarket {
     fn reflector_settlement_price(env: &Env, m: &Market) -> Result<i128, Error> {
         let now = env.ledger().timestamp();
         let client = Sep40Client::new(env, &m.reflector.contract);
-        let price = client.lastprice(&m.reflector.asset).ok_or(Error::ReflectorPriceUnavailable)?;
-        // Saturating, not `+`: `price.timestamp` is oracle-supplied and can
-        // sit near `u64::MAX`, which would otherwise trap the whole call.
-        if price.timestamp.saturating_add(m.reflector.max_staleness_secs) < now {
-            return Err(Error::ReflectorPriceStale);
+        // Read the last resolution boundary at or before expiry, not
+        // `lastprice`: once the first post-expiry print lands, `lastprice`
+        // is newer than expiry and could never settle the market again.
+        let resolution = client.resolution() as u64;
+        if resolution == 0 {
+            return Err(Error::ReflectorPriceUnavailable);
         }
+        let boundary = m.expiry - m.expiry % resolution;
+        let price = client.price(&m.reflector.asset, &boundary).ok_or(Error::StalePrice)?;
         if price.timestamp > now + polaris_ctf_math::MAX_FUTURE_SKEW_SECS {
             return Err(Error::ReflectorPriceFutureDated);
         }
-        // Same "timestamped near expiry, not just not-stale-right-now"
-        // bound the Lazer path enforces via PRICE_FRESHNESS_WINDOW_SECS —
-        // a price that's merely within max_staleness_secs of `now` could
-        // still predate `expiry` by an unbounded amount if settle() is
-        // called long after expiry on a stalled feed.
+        // Freshness is judged against expiry, not `now`: the print is the
+        // one the market closed at, and settle may legitimately run long
+        // after expiry (up to the grace period). Saturating, not `+`, since
+        // `price.timestamp` is oracle-supplied.
         if price.timestamp.saturating_add(PRICE_FRESHNESS_WINDOW_SECS) < m.expiry {
             return Err(Error::StalePrice);
         }
-        // Upper bound mirroring the Lazer path exactly: a price timestamped
-        // after expiry is not a settlement price for this market, so reject
-        // it rather than settling on a post-expiry print the caller chose.
         if price.timestamp > m.expiry {
             return Err(Error::FuturePrice);
         }

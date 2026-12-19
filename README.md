@@ -851,12 +851,20 @@ falling through to the permissionless `cancel` liveness backstop if
 Reflector itself is also unavailable/stale/divergent, or the market was
 deployed from a wasm older than this function's existence.
 
+**Which print is read**: the market asks Reflector for SEP-40
+`price(asset, timestamp)` at the last resolution boundary at or before
+`expiry` (`expiry - expiry % resolution()`), not `lastprice`. Reflector keeps
+publishing after expiry, so `lastprice` would be newer than `expiry` within one
+tick and the market could never settle again. A missing print at that boundary
+rejects with `StalePrice`.
+
 **Timestamp bound**: like `settle`, the Reflector price must be timestamped
-within `PRICE_FRESHNESS_WINDOW_SECS` (300s) of `expiry` on *both* sides —
-`price.timestamp + 300 < expiry` rejects with `StalePrice`, and
-`price.timestamp > expiry + 300` rejects with `FuturePrice`. Without the
-upper bound a caller could settle on any post-expiry print during the grace
-window, so the two paths enforce the same window.
+within `PRICE_FRESHNESS_WINDOW_SECS` (300s) of `expiry` — a print older than
+that rejects with `StalePrice`. Because the boundary is never after `expiry`,
+a later print can't be chosen instead, so the upper bound holds by
+construction; `FuturePrice` remains as a defensive check. The window is judged
+against `expiry`, not `now`, so a late `settle_via_reflector` inside the grace
+period still uses the same print.
 
 ## A third oracle: RedStone
 
