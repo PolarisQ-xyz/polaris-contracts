@@ -48,6 +48,18 @@ pub struct PendingAdmin {
 #[contract]
 pub struct Vault;
 
+/// Reads the stored admin, or `NotInitialized` if the instance has no config
+/// (never set, or archived/removed). Entrypoints use this instead of
+/// `unwrap()` so clients get a typed error rather than a trap.
+fn load_admin(env: &Env) -> Result<Address, Error> {
+    env.storage().instance().get(&STORAGE_KEY_ADMIN).ok_or(Error::NotInitialized)
+}
+
+/// Reads the stored collateral token, or `NotInitialized` if missing.
+fn load_token(env: &Env) -> Result<Address, Error> {
+    env.storage().instance().get(&STORAGE_KEY_TOKEN).ok_or(Error::NotInitialized)
+}
+
 #[contractimpl]
 impl Vault {
     pub fn initialize(env: Env, admin: Address, token: Address) -> Result<(), Error> {
@@ -61,8 +73,8 @@ impl Vault {
         Ok(())
     }
 
-    pub fn get_admin(env: Env) -> Address {
-        env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap()
+    pub fn get_admin(env: Env) -> Result<Address, Error> {
+        load_admin(&env)
     }
 
     pub fn get_balance(env: Env) -> i128 {
@@ -85,7 +97,7 @@ impl Vault {
             return Err(Error::NotInitialized);
         }
         from.require_auth();
-        let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
+        let token_id = load_token(&env)?;
         token::Client::new(&env, &token_id).transfer(&from, &env.current_contract_address(), &amount);
         let balance = Self::get_balance(env.clone()) + amount;
         let total = Self::get_total_deposited(env.clone()) + amount;
@@ -95,12 +107,12 @@ impl Vault {
     }
 
     pub fn withdraw(env: Env, admin: Address, to: Address, amount: i128) -> Result<(), Error> {
-        let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
+        let stored = load_admin(&env)?;
         if admin != stored {
             return Err(Error::Unauthorized);
         }
         admin.require_auth();
-        let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
+        let token_id = load_token(&env)?;
         token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &to, &amount);
         let balance = Self::get_balance(env.clone()) - amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
@@ -108,7 +120,7 @@ impl Vault {
     }
 
     pub fn propose_admin(env: Env, current_admin: Address, new_admin: Address) -> Result<(), Error> {
-        let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
+        let stored = load_admin(&env)?;
         if current_admin != stored {
             return Err(Error::Unauthorized);
         }
@@ -126,7 +138,7 @@ impl Vault {
     }
 
     pub fn cancel_admin_proposal(env: Env, current_admin: Address) -> Result<(), Error> {
-        let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
+        let stored = load_admin(&env)?;
         if current_admin != stored {
             return Err(Error::Unauthorized);
         }

@@ -289,6 +289,26 @@ fn instance_archives_past_the_ttl_window() {
     assert_eq!(ttl, 0, "instance must archive once the TTL window lapses");
 }
 
+/// An instance with its config keys gone (never set, or archived and not
+/// restored) must answer every config-reading entrypoint with the typed
+/// `NotInitialized`, not a host trap.
+#[test]
+fn unconfigured_instance_returns_not_initialized() {
+    let h = setup();
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    let caller = Address::generate(&h.env);
+    h.env.as_contract(&h.vault_id, || {
+        h.env.storage().instance().remove(&STORAGE_KEY_ADMIN);
+        h.env.storage().instance().remove(&STORAGE_KEY_TOKEN);
+    });
+
+    assert_eq!(client.try_get_admin(), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_deposit(&caller, &100), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_withdraw(&caller, &caller, &100), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_propose_admin(&caller, &caller), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_cancel_admin_proposal(&caller), Err(Ok(Error::NotInitialized)));
+}
+
 // ---------- admin rotation (#4) ----------
 
 #[test]
