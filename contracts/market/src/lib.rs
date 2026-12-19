@@ -77,8 +77,8 @@
 //! enforces the identical bound on Reflector's `lastprice` timestamp.
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Bytes, Env,
-    Symbol,
+    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token, Address,
+    Bytes, Env, Symbol,
 };
 
 use pyth_lazer_stellar_sdk::PythLazerClient;
@@ -523,6 +523,74 @@ fn set_reserve(m: &mut Market, side: Prediction, new_value: i128) {
     }
 }
 
+// Event payloads. Topic names are the snake_cased struct names and data is a
+// positional tuple (`data_format = "vec"`), so the wire shape is unchanged and
+// still matches the README's "Event schema" table — indexers see no difference.
+
+/// `split, user` -> `(amount, total_supply)`.
+#[contractevent(data_format = "vec")]
+pub struct Split {
+    #[topic]
+    pub user: Address,
+    pub amount: i128,
+    pub total_supply: i128,
+}
+
+/// `merge, user` -> `(amount, total_supply)`.
+#[contractevent(data_format = "vec")]
+pub struct Merge {
+    #[topic]
+    pub user: Address,
+    pub amount: i128,
+    pub total_supply: i128,
+}
+
+/// `buy, user, prediction` -> `(collateral_in, bonus_shares, fee_bps, pool_yes, pool_no, total_supply)`.
+#[contractevent(data_format = "vec")]
+pub struct Buy {
+    #[topic]
+    pub user: Address,
+    #[topic]
+    pub prediction: Prediction,
+    pub collateral_in: i128,
+    pub bonus_shares: i128,
+    pub fee_bps: u32,
+    pub pool_yes: i128,
+    pub pool_no: i128,
+    pub total_supply: i128,
+}
+
+/// `sell, user, prediction` -> `(shares_in, collateral_out, fee_bps, pool_yes, pool_no, total_supply)`.
+#[contractevent(data_format = "vec")]
+pub struct Sell {
+    #[topic]
+    pub user: Address,
+    #[topic]
+    pub prediction: Prediction,
+    pub shares_in: i128,
+    pub collateral_out: i128,
+    pub fee_bps: u32,
+    pub pool_yes: i128,
+    pub pool_no: i128,
+    pub total_supply: i128,
+}
+
+/// `settle` -> `(status, final_price_cents, source)`.
+#[contractevent(data_format = "vec")]
+pub struct Settle {
+    pub status: MarketStatus,
+    pub final_cents: i128,
+    pub source: SettlementSource,
+}
+
+/// `cancel` -> `(treasury, swept_yes, swept_no)`.
+#[contractevent(data_format = "vec")]
+pub struct Cancel {
+    pub treasury: Address,
+    pub swept_yes: i128,
+    pub swept_no: i128,
+}
+
 #[contract]
 pub struct PolarisMarket;
 
@@ -847,8 +915,12 @@ impl PolarisMarket {
         credit(&env, Prediction::No, &user, amount);
         m.total_supply += amount;
         save_market(&env, &m);
-        env.events()
-            .publish((symbol_short!("split"), user), (amount, m.total_supply));
+        Split {
+            user,
+            amount,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -872,8 +944,12 @@ impl PolarisMarket {
         );
         m.total_supply -= amount;
         save_market(&env, &m);
-        env.events()
-            .publish((symbol_short!("merge"), user), (amount, m.total_supply));
+        Merge {
+            user,
+            amount,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -939,10 +1015,17 @@ impl PolarisMarket {
         // Leading two fields unchanged, so older positional decoders still
         // work. The appended fee rate and post-trade pools/supply let an
         // indexer show the fee and price without reading `get_market()`.
-        env.events().publish(
-            (symbol_short!("buy"), user, prediction),
-            (collateral_amount, amount_out, fee_bps, m.pool_yes, m.pool_no, m.total_supply),
-        );
+        Buy {
+            user,
+            prediction,
+            collateral_in: collateral_amount,
+            bonus_shares: amount_out,
+            fee_bps,
+            pool_yes: m.pool_yes,
+            pool_no: m.pool_no,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(collateral_amount + amount_out)
     }
 
@@ -1002,10 +1085,17 @@ impl PolarisMarket {
         m.total_supply -= collateral_out;
 
         save_market(&env, &m);
-        env.events().publish(
-            (symbol_short!("sell"), user, prediction),
-            (shares_in, collateral_out, fee_bps, m.pool_yes, m.pool_no, m.total_supply),
-        );
+        Sell {
+            user,
+            prediction,
+            shares_in,
+            collateral_out,
+            fee_bps,
+            pool_yes: m.pool_yes,
+            pool_no: m.pool_no,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(collateral_out)
     }
 
@@ -1250,8 +1340,12 @@ impl PolarisMarket {
         m.pool_no = 0;
 
         save_market(env, m);
-        env.events()
-            .publish((symbol_short!("settle"),), (m.status, final_cents, source));
+        Settle {
+            status: m.status,
+            final_cents,
+            source,
+        }
+        .publish(env);
     }
 
     /// Permissionless liveness backstop: if nobody ever settles, anyone can
@@ -1277,8 +1371,12 @@ impl PolarisMarket {
         m.status = MarketStatus::Cancelled;
 
         save_market(&env, &m);
-        env.events()
-            .publish((symbol_short!("cancel"),), (m.treasury.clone(), swept_yes, swept_no));
+        Cancel {
+            treasury: m.treasury.clone(),
+            swept_yes,
+            swept_no,
+        }
+        .publish(&env);
         Ok(())
     }
 
