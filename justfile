@@ -30,4 +30,5 @@ hashes: build-wasm
     shasum -a 256 target/{{target}}/release/*.wasm
 
 # Everything CI runs.
-ci: test build-wasm-logs hashes
+ci: build-wasm-logs hashes
+    POLARIS_REQUIRE_SPEC_CHECK=1 cargo test --workspace

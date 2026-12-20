@@ -138,7 +138,8 @@ use soroban_sdk::{
     Vec,
 };
 
-mod base64_url;
+#[doc(hidden)]
+pub mod base64_url;
 
 #[cfg(test)]
 mod test;

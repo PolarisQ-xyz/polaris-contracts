@@ -1045,7 +1045,7 @@ actually uploaded):
 | `polaris_smart_wallet_factory.wasm` | 7,768 bytes | `c72006a7c649cacc291fba664ff6f31f3649c1f74c3756e7beccdf2877e13523` |
 | `polaris_vault.wasm` | 18,579 bytes | `c2968db2b7b53114193571d9f1dfdd7bedd837f135cb57b407e97f7e039916d6` |
 
-Built with rustc 1.95.0. These match `interface/wasm/SHA256SUMS` for the
+Built with rustc 1.95.0 (the version pinned in `rust-toolchain.toml`). These match `interface/wasm/SHA256SUMS` for the
 five contracts `polaris-interface` vendors.
 
 ## CPU & memory budget
