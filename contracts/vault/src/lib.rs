@@ -35,6 +35,8 @@ pub enum Error {
     Unauthorized = 3,
     NoPendingAdmin = 4,
     ProposalExpired = 5,
+    InvalidAmount = 6,
+    InsufficientBalance = 7,
 }
 
 #[contracttype]
@@ -88,6 +90,9 @@ impl Vault {
             return Err(Error::NotInitialized);
         }
         from.require_auth();
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
         let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
         token::Client::new(&env, &token_id).transfer(&from, &env.current_contract_address(), &amount);
         let balance = Self::get_balance(env.clone()) + amount;
@@ -97,15 +102,26 @@ impl Vault {
         Ok(())
     }
 
+    /// Withdrawals are capped at `get_balance()`, the deposited principal
+    /// tracked by `deposit`/`withdraw`. Tokens that reach the vault by other
+    /// means (e.g. market redemption payouts) are not credited to it, so they
+    /// cannot be withdrawn through this entrypoint.
     pub fn withdraw(env: Env, admin: Address, to: Address, amount: i128) -> Result<(), Error> {
         let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
         if admin != stored {
             return Err(Error::Unauthorized);
         }
         admin.require_auth();
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+        let current = Self::get_balance(env.clone());
+        if amount > current {
+            return Err(Error::InsufficientBalance);
+        }
         let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
         token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &to, &amount);
-        let balance = Self::get_balance(env.clone()) - amount;
+        let balance = current - amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
         Ok(())
     }

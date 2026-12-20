@@ -187,11 +187,65 @@ fn withdraw_beyond_balance_fails() {
     client.deposit(&lp, &1_000);
 
     let recipient = Address::generate(&h.env);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.withdraw(&h.admin, &recipient, &1_001)
-    }));
-    assert!(result.is_err(), "withdrawing more than the vault holds must fail, not succeed");
+    let result = client.try_withdraw(&h.admin, &recipient, &1_001);
+    assert_eq!(result, Err(Ok(Error::InsufficientBalance)));
     assert_eq!(client.get_balance(), 1_000);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&recipient), 0);
+}
+
+#[test]
+fn deposit_rejects_zero_and_negative_amounts() {
+    let h = setup();
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 5_000);
+    let client = VaultClient::new(&h.env, &h.vault_id);
+
+    assert_eq!(client.try_deposit(&lp, &0), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(client.try_deposit(&lp, &-1), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(client.get_balance(), 0);
+    assert_eq!(client.get_total_deposited(), 0);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&lp), 5_000);
+}
+
+#[test]
+fn withdraw_rejects_zero_and_negative_amounts() {
+    let h = setup();
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 5_000);
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    client.deposit(&lp, &1_000);
+
+    let recipient = Address::generate(&h.env);
+    assert_eq!(client.try_withdraw(&h.admin, &recipient, &0), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(client.try_withdraw(&h.admin, &recipient, &-1), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(client.get_balance(), 1_000);
+}
+
+/// A market redemption pays collateral to the vault without going through
+/// `deposit`, so it is not in `STORAGE_KEY_BALANCE`. The recorded balance must
+/// stay non-negative and those tokens must not be withdrawable through it.
+#[test]
+fn redemption_proceeds_do_not_make_the_balance_go_negative() {
+    let h = setup();
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 5_000);
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    client.deposit(&lp, &1_000);
+
+    // Simulate a market payout: real tokens arrive at the vault, balance untouched.
+    fund(&h, &h.vault_id, 500);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&h.vault_id), 1_500);
+
+    let recipient = Address::generate(&h.env);
+    assert_eq!(
+        client.try_withdraw(&h.admin, &recipient, &1_500),
+        Err(Ok(Error::InsufficientBalance))
+    );
+    client.withdraw(&h.admin, &recipient, &1_000);
+    assert_eq!(client.get_balance(), 0);
+
+    assert_eq!(client.try_withdraw(&h.admin, &recipient, &1), Err(Ok(Error::InsufficientBalance)));
+    assert_eq!(client.get_balance(), 0);
 }
 
 #[test]

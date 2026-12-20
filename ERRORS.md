@@ -103,13 +103,13 @@ with the next unused number. See `CONTRIBUTING.md`.
 
 | Code | Variant | Meaning | Returned by | Suggested user message |
 | ---: | --- | --- | --- | --- |
-| 1 | `NotInitialized` | Vault not initialized | any entrypoint before `initialize` | "Vault is not set up yet." |
-| 2 | `AlreadyInitialized` | `initialize` called twice | `initialize` | "Vault is already set up." |
-| 3 | `InvalidAmount` | Deposit/withdraw amount invalid | `deposit`, `withdraw` | "Enter a valid amount." |
-| 4 | `InsufficientShares` | Caller lacks vault shares | `withdraw` | "Insufficient shares." |
-| 5 | `InsufficientBalance` | Vault lacks underlying balance | `withdraw` | "Insufficient balance." |
-| 6 | `Unauthorized` | Caller is not the admin | admin-only entrypoints | "Not authorized." |
-| 7 | `Paused` | Admin paused deposits/withdrawals | `deposit`, `withdraw` | "Vault is paused." |
+| 1 | `NotInitialized` | Vault not initialized | `deposit` | "Vault is not set up yet." |
+| 2 | `AlreadyInitialized` | Vault already initialized | not returned by the current vault (setup runs in the constructor) | "Vault is already set up." |
+| 3 | `Unauthorized` | Caller is not the admin | `withdraw`, `propose_admin`, `cancel_admin_proposal` | "Not authorized." |
+| 4 | `NoPendingAdmin` | No admin change is pending | `accept_admin`, `cancel_admin_proposal` | "No admin change is pending." |
+| 5 | `ProposalExpired` | Admin proposal is past its TTL | `accept_admin` | "This admin change has expired." |
+| 6 | `InvalidAmount` | Deposit/withdraw amount is zero or negative | `deposit`, `withdraw` | "Enter a valid amount." |
+| 7 | `InsufficientBalance` | Withdrawal exceeds the vault's recorded balance | `withdraw` | "Insufficient balance." |
 
 ## `polaris-smart-wallet`
 
