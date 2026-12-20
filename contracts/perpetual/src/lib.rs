@@ -363,6 +363,9 @@ fn set_reserve(m: &mut Perpetual, side: Prediction, new_value: i128) {
     }
 }
 
+#[cfg(test)]
+mod test_rdj_transfer;
+
 #[contract]
 pub struct PolarisPerpetual;
 
