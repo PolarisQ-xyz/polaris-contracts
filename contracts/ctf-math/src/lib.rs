@@ -96,6 +96,13 @@ pub fn isqrt(n: i128) -> i128 {
 /// economically valid root is the smaller one, `x = (S - sqrt(S^2 - 4P)) / 2`.
 /// This is the standard FPMM "sell" formula (as used by Gnosis's
 /// conditional-token market makers), not something bespoke to this build.
+///
+/// # Overflow bound
+/// `s * s` (with `s = reserve_in + effective_in + reserve_out`) must fit in
+/// `i128` (max ~1.7e38), so `s` must stay below ~1.3e19. Real reserves are
+/// bounded by XLM's total supply (~5e17 stroops), well inside that. Beyond
+/// the bound the call traps cleanly (`overflow-checks = true`); nothing is
+/// corrupted. See `tests/test_valreb_sell_out_bounds.rs`.
 pub fn cpmm_sell_out(reserve_in: i128, reserve_out: i128, effective_in: i128) -> i128 {
     let s = reserve_in + effective_in + reserve_out;
     let p = effective_in * reserve_out;
