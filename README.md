@@ -437,10 +437,11 @@ protocol math. Topics are unchanged throughout. Data is a positional tuple
 | both | `redeem, user` | `(payout, yes_burned, no_burned, total_supply)` |
 | both | `fee_set` | `(old_base_bps, old_min_bps, new_base_bps, new_min_bps)` |
 | both | `paused` / `unpaused` | `()` |
-| vault | `init` | `(admin, collateral)` (new; `initialize` used to emit nothing) |
-| vault | `deposit, from` | `(amount, total_deposited)` |
+| vault | `init` | `(admin, token)` (new; `initialize` used to emit nothing) |
+| vault | `deposit, from` | `(amount, total_deposited, balance)` (new; `deposit` used to emit nothing) |
 | vault | `dpaused` / `dunpaused` | `()` |
-| vault | `withdraw, to` / `mkt_rdm, market` / `propose` / `newadmin` | unchanged |
+| vault | `withdraw, to` | `(admin, amount, balance)` (new; `withdraw` used to emit nothing) |
+| vault | `mkt_rdm, market` / `propose` / `newadmin` | unchanged |
 
 `fee_bps` is the rate actually charged on that trade (the pre-trade value
 of `get_fee()`). `pool_yes`/`pool_no`/`total_supply` are absolute

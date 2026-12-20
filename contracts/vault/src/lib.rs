@@ -22,6 +22,9 @@ const STORAGE_KEY_MARKETS: Symbol = symbol_short!("markets");
 /// proposal is dead and `accept_admin` rejects it.
 const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
+const EVENT_INIT: Symbol = symbol_short!("init");
+const EVENT_DEPOSIT: Symbol = symbol_short!("deposit");
+const EVENT_WITHDRAW: Symbol = symbol_short!("withdraw");
 const EVENT_ADMIN_PROPOSED: Symbol = symbol_short!("admin_prop");
 const EVENT_ADMIN_ACCEPTED: Symbol = symbol_short!("admin_acc");
 const EVENT_ADMIN_PROPOSAL_CANCELLED: Symbol = symbol_short!("admin_canc");
@@ -59,6 +62,7 @@ impl Vault {
         env.storage().instance().set(&STORAGE_KEY_TOKEN, &token);
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &0i128);
         env.storage().instance().set(&STORAGE_KEY_TOTAL_DEPOSITED, &0i128);
+        env.events().publish((EVENT_INIT,), (admin, token));
         Ok(())
     }
 
@@ -99,6 +103,7 @@ impl Vault {
         let total = Self::get_total_deposited(env.clone()) + amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
         env.storage().instance().set(&STORAGE_KEY_TOTAL_DEPOSITED, &total);
+        env.events().publish((EVENT_DEPOSIT, from), (amount, total, balance));
         Ok(())
     }
 
@@ -123,6 +128,7 @@ impl Vault {
         token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &to, &amount);
         let balance = current - amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
+        env.events().publish((EVENT_WITHDRAW, to), (admin, amount, balance));
         Ok(())
     }
 

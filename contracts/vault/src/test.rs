@@ -278,9 +278,68 @@ fn initialize_emits_init_event() {
     let (contract, topics, data) = env.events().all().last().unwrap();
     assert_eq!(contract, vault_id);
     assert_eq!(topics, soroban_sdk::vec![&env, Symbol::new(&env, "init").into_val(&env)]);
-    let (got_admin, got_collateral): (Address, Address) = data.try_into_val(&env).unwrap();
+    let (got_admin, got_token): (Address, Address) = data.try_into_val(&env).unwrap();
     assert_eq!(got_admin, admin);
-    assert_eq!(got_collateral, collateral);
+    assert_eq!(got_token, collateral);
+}
+
+/// Standalone vault initialised through `initialize`, for the event tests.
+fn initialized_vault() -> (Env, Address, Address, Address) {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(admin.clone());
+    let token_id = sac.address();
+    let vault_id = env.register(Vault, ());
+    VaultClient::new(&env, &vault_id).initialize(&admin, &token_id);
+    (env, vault_id, admin, token_id)
+}
+
+#[test]
+fn deposit_emits_deposit_event() {
+    let (env, vault_id, _admin, token_id) = initialized_vault();
+    let lp = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&lp, &5_000);
+    let client = VaultClient::new(&env, &vault_id);
+
+    client.deposit(&lp, &1_000);
+    client.deposit(&lp, &250);
+
+    let (contract, topics, data) = env.events().all().last().unwrap();
+    assert_eq!(contract, vault_id);
+    assert_eq!(
+        topics,
+        soroban_sdk::vec![&env, Symbol::new(&env, "deposit").into_val(&env), lp.into_val(&env)]
+    );
+    // Post-call values: amount, total_deposited and balance after this deposit.
+    let got: (i128, i128, i128) = data.try_into_val(&env).unwrap();
+    assert_eq!(got, (250, 1_250, 1_250));
+}
+
+#[test]
+fn withdraw_emits_withdraw_event() {
+    let (env, vault_id, admin, token_id) = initialized_vault();
+    let lp = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&lp, &5_000);
+    let client = VaultClient::new(&env, &vault_id);
+    client.deposit(&lp, &1_000);
+
+    let recipient = Address::generate(&env);
+    client.withdraw(&admin, &recipient, &600);
+
+    let (contract, topics, data) = env.events().all().last().unwrap();
+    assert_eq!(contract, vault_id);
+    assert_eq!(
+        topics,
+        soroban_sdk::vec![
+            &env,
+            Symbol::new(&env, "withdraw").into_val(&env),
+            recipient.into_val(&env)
+        ]
+    );
+    // Post-call values: admin, amount and balance after this withdrawal.
+    let got: (Address, i128, i128) = data.try_into_val(&env).unwrap();
+    assert_eq!(got, (admin, 600, 400));
 }
 
 #[test]
