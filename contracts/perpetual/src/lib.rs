@@ -79,7 +79,9 @@
 //! `balance(contract) == total_supply` invariant, not this contract's
 //! arithmetic.
 
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Bytes, Env};
+use soroban_sdk::{
+    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token, Address, Bytes, Env,
+};
 
 use pyth_lazer_stellar_sdk::PythLazerClient;
 
@@ -263,6 +265,124 @@ pub struct Perpetual {
     /// time, and is strictly increasing across successful checkpoints.
     pub last_price_cents: i128,
     pub last_price_at: u64,
+}
+
+#[contractevent(topics = ["init"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InitEvent {
+    pub initial_liquidity: i128,
+    pub base_fee_bps: u32,
+    pub min_fee_bps: u32,
+    pub admin: Address,
+    pub treasury: Address,
+    pub collateral: Address,
+}
+
+#[contractevent(topics = ["paused"], data_format = "single-value")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PausedEvent {
+    pub data: (),
+}
+
+#[contractevent(topics = ["unpaused"], data_format = "single-value")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnpausedEvent {
+    pub data: (),
+}
+
+#[contractevent(topics = ["fee_set"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeeSetEvent {
+    pub old_base_fee_bps: u32,
+    pub old_min_fee_bps: u32,
+    pub base_fee_bps: u32,
+    pub min_fee_bps: u32,
+}
+
+#[contractevent(topics = ["split"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitEvent {
+    #[topic]
+    pub user: Address,
+    pub amount: i128,
+    pub total_supply: i128,
+}
+
+#[contractevent(topics = ["merge"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MergeEvent {
+    #[topic]
+    pub user: Address,
+    pub amount: i128,
+    pub total_supply: i128,
+}
+
+#[contractevent(topics = ["buy"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BuyEvent {
+    #[topic]
+    pub user: Address,
+    #[topic]
+    pub prediction: Prediction,
+    pub collateral_amount: i128,
+    pub amount_out: i128,
+    pub fee_bps: u32,
+    pub pool_yes: i128,
+    pub pool_no: i128,
+    pub total_supply: i128,
+}
+
+#[contractevent(topics = ["sell"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SellEvent {
+    #[topic]
+    pub user: Address,
+    #[topic]
+    pub prediction: Prediction,
+    pub shares_in: i128,
+    pub collateral_out: i128,
+    pub fee_bps: u32,
+    pub pool_yes: i128,
+    pub pool_no: i128,
+    pub total_supply: i128,
+}
+
+#[contractevent(topics = ["xfer"], data_format = "single-value")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TransferEvent {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub to: Address,
+    #[topic]
+    pub prediction: Prediction,
+    pub amount: i128,
+}
+
+#[contractevent(topics = ["chkpt"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckpointEvent {
+    pub final_cents: i128,
+    pub feed_ts_secs: u64,
+}
+
+#[contractevent(topics = ["term"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TerminatedEvent {
+    pub treasury: Address,
+    pub swept_yes: i128,
+    pub swept_no: i128,
+}
+
+#[contractevent(topics = ["redeem"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RedeemEvent {
+    #[topic]
+    pub user: Address,
+    pub payout: i128,
+    pub by: i128,
+    pub bn: i128,
+    pub total_supply: i128,
 }
 
 #[derive(Clone)]
@@ -524,17 +644,15 @@ impl PolarisPerpetual {
         save_market(&env, &market);
         // Leading field unchanged. See `polaris-market`'s `init` event and the
         // README's "Event schema" section.
-        env.events().publish(
-            (symbol_short!("init"),),
-            (
-                initial_liquidity,
-                market.base_fee_bps,
-                market.min_fee_bps,
-                market.admin,
-                market.treasury,
-                market.collateral,
-            ),
-        );
+        InitEvent {
+            initial_liquidity,
+            base_fee_bps: market.base_fee_bps,
+            min_fee_bps: market.min_fee_bps,
+            admin: market.admin,
+            treasury: market.treasury,
+            collateral: market.collateral,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -546,7 +664,7 @@ impl PolarisPerpetual {
         m.admin.require_auth();
         env.storage().instance().set(&DataKey::Paused, &true);
         touch(&env);
-        env.events().publish((symbol_short!("paused"),), ());
+        PausedEvent { data: () }.publish(&env);
         Ok(())
     }
 
@@ -555,7 +673,7 @@ impl PolarisPerpetual {
         m.admin.require_auth();
         env.storage().instance().set(&DataKey::Paused, &false);
         touch(&env);
-        env.events().publish((symbol_short!("unpaused"),), ());
+        UnpausedEvent { data: () }.publish(&env);
         Ok(())
     }
 
@@ -585,7 +703,13 @@ impl PolarisPerpetual {
         m.base_fee_bps = base_fee_bps;
         m.min_fee_bps = min_fee_bps;
         save_market(&env, &m);
-        env.events().publish((symbol_short!("fee_set"),), (old_base, old_min, base_fee_bps, min_fee_bps));
+        FeeSetEvent {
+            old_base_fee_bps: old_base,
+            old_min_fee_bps: old_min,
+            base_fee_bps,
+            min_fee_bps,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -606,7 +730,12 @@ impl PolarisPerpetual {
         credit(&env, Prediction::No, &user, amount);
         m.total_supply += amount;
         save_market(&env, &m);
-        env.events().publish((symbol_short!("split"), user), (amount, m.total_supply));
+        SplitEvent {
+            user,
+            amount,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -627,7 +756,12 @@ impl PolarisPerpetual {
         token::Client::new(&env, &m.collateral).transfer(&env.current_contract_address(), &user, &amount);
         m.total_supply -= amount;
         save_market(&env, &m);
-        env.events().publish((symbol_short!("merge"), user), (amount, m.total_supply));
+        MergeEvent {
+            user,
+            amount,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -677,10 +811,17 @@ impl PolarisPerpetual {
         credit(&env, prediction, &user, amount_out);
 
         save_market(&env, &m);
-        env.events().publish(
-            (symbol_short!("buy"), user, prediction),
-            (collateral_amount, amount_out, fee_bps, m.pool_yes, m.pool_no, m.total_supply),
-        );
+        BuyEvent {
+            user,
+            prediction,
+            collateral_amount,
+            amount_out,
+            fee_bps,
+            pool_yes: m.pool_yes,
+            pool_no: m.pool_no,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(collateral_amount + amount_out)
     }
 
@@ -728,10 +869,17 @@ impl PolarisPerpetual {
         m.total_supply -= collateral_out;
 
         save_market(&env, &m);
-        env.events().publish(
-            (symbol_short!("sell"), user, prediction),
-            (shares_in, collateral_out, fee_bps, m.pool_yes, m.pool_no, m.total_supply),
-        );
+        SellEvent {
+            user,
+            prediction,
+            shares_in,
+            collateral_out,
+            fee_bps,
+            pool_yes: m.pool_yes,
+            pool_no: m.pool_no,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(collateral_out)
     }
 
@@ -756,7 +904,13 @@ impl PolarisPerpetual {
         }
         debit(&env, prediction, &from, amount)?;
         credit(&env, prediction, &to, amount);
-        env.events().publish((symbol_short!("xfer"), from, to, prediction), amount);
+        TransferEvent {
+            from,
+            to,
+            prediction,
+            amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -828,7 +982,11 @@ impl PolarisPerpetual {
         m.last_price_cents = final_cents;
         m.last_price_at = feed_ts_secs;
         save_market(&env, &m);
-        env.events().publish((symbol_short!("chkpt"),), (final_cents, feed_ts_secs));
+        CheckpointEvent {
+            final_cents,
+            feed_ts_secs,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -865,7 +1023,12 @@ impl PolarisPerpetual {
         save_market(&env, &m);
         // Sweep amounts for the same reason as `polaris-market`'s `cancel`:
         // the treasury credit isn't visible in any other event.
-        env.events().publish((symbol_short!("term"),), (m.treasury.clone(), swept_yes, swept_no));
+        TerminatedEvent {
+            treasury: m.treasury.clone(),
+            swept_yes,
+            swept_no,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -898,7 +1061,14 @@ impl PolarisPerpetual {
         token::Client::new(&env, &m.collateral).transfer(&env.current_contract_address(), &user, &payout);
         m.total_supply -= payout;
         save_market(&env, &m);
-        env.events().publish((symbol_short!("redeem"), user), (payout, by, bn, m.total_supply));
+        RedeemEvent {
+            user,
+            payout,
+            by,
+            bn,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(payout)
     }
 
