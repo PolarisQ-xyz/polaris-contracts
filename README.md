@@ -151,7 +151,11 @@ the trigger for revisiting it are recorded in
 - **`cancel()`** — the liveness backstop. Permissionless once
   `expiry + grace_period` has passed with no settlement. Every holder can
   then redeem — see [Cancellation payout](#cancellation-payout) for why
-  it's *not* 1:1 on both sides.
+  it's *not* 1:1 on both sides. `initialize` bounds both inputs so the
+  backstop can't be set arbitrarily far out: `expiry` must be at most
+  2 years (`MAX_EXPIRY_HORIZON_SECS`) after the ledger time at init, and
+  `grace_period` must be at most 30 days (`MAX_GRACE_PERIOD_SECS`). Out of
+  range values fail with `InvalidExpiry` / `InvalidGracePeriod`.
 - **`redeem(user)`** — pays out 1:1 collateral per winning share once
   resolved; on cancellation, 0.5 collateral per share held on either side.
 

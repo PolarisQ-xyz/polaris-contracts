@@ -18,8 +18,8 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 1 | `NotInitialized` | Contract has not been initialized | any entrypoint before `initialize` | "Market is not set up yet." |
 | 2 | `AlreadyInitialized` | `initialize` called twice | `initialize` | "Market is already set up." |
 | 3 | `InvalidStrikePrice` | Strike price out of range | `initialize` | "Invalid strike price." |
-| 4 | `InvalidExpiry` | Expiry not in the future | `initialize` | "Invalid expiry." |
-| 5 | `InvalidGracePeriod` | Grace period out of range | `initialize` | "Invalid grace period." |
+| 4 | `InvalidExpiry` | Expiry not in the future, or more than 2 years (`MAX_EXPIRY_HORIZON_SECS`) past `now` | `initialize` | "Invalid expiry." |
+| 5 | `InvalidGracePeriod` | Grace period is 0, or more than 30 days (`MAX_GRACE_PERIOD_SECS`) | `initialize` | "Invalid grace period." |
 | 6 | `InvalidFeedId` | Pyth Lazer feed id invalid | `initialize` | "Invalid price feed." |
 | 7 | `InvalidFeeBps` | Fee above `MAX_FEE_BPS` | `initialize` | "Fee is too high." |
 | 8 | `InvalidLiquidity` | Initial liquidity invalid | `initialize` | "Invalid initial liquidity." |
