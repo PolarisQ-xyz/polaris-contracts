@@ -30,4 +30,8 @@ hashes: build-wasm
     shasum -a 256 target/{{target}}/release/*.wasm
 
 # Everything CI runs.
-ci: test build-wasm-logs hashes
+ci: fmt-check test build-wasm-logs hashes
+
+# Check formatting (rustfmt.toml) without rewriting files.
+fmt-check:
+    cargo fmt --all -- --check

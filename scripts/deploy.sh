@@ -55,11 +55,11 @@ SOURCE="${STELLAR_SOURCE:-default}"
 
 # Map contract name to its wasm artifact path.
 case "$CONTRACT" in
-  market)              WASM="$REPO_ROOT/target/wasm32-unknown-unknown/release/polaris_market.wasm" ;;
-  vault)               WASM="$REPO_ROOT/target/wasm32-unknown-unknown/release/polaris_vault.wasm" ;;
-  smart-wallet-factory) WASM="$REPO_ROOT/target/wasm32-unknown-unknown/release/polaris_smart_wallet_factory.wasm" ;;
-  mock-redstone)       WASM="$REPO_ROOT/target/wasm32-unknown-unknown/release/polaris_mock_redstone.wasm" ;;
-  mock-lazer)          WASM="$REPO_ROOT/target/wasm32-unknown-unknown/release/polaris_mock_lazer.wasm" ;;
+  market)              WASM="$REPO_ROOT/target/wasm32v1-none/release/polaris_market.wasm" ;;
+  vault)               WASM="$REPO_ROOT/target/wasm32v1-none/release/polaris_vault.wasm" ;;
+  smart-wallet-factory) WASM="$REPO_ROOT/target/wasm32v1-none/release/polaris_smart_wallet_factory.wasm" ;;
+  mock-redstone)       WASM="$REPO_ROOT/target/wasm32v1-none/release/polaris_mock_redstone.wasm" ;;
+  mock-lazer)          WASM="$REPO_ROOT/target/wasm32v1-none/release/polaris_mock_lazer.wasm" ;;
   *)
     echo "error: unknown contract '$CONTRACT'" >&2
     exit 1
