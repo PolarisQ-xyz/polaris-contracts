@@ -1416,7 +1416,7 @@ impl PolarisMarket {
         }
         let product = m.pool_yes * m.pool_no;
         let invariant_liquidity = isqrt(product);
-        let pool_value = 2 * product / (m.pool_yes + m.pool_no);
+        let pool_value = pool_value_from(product, m.pool_yes + m.pool_no);
         Ok(PoolGrowth {
             initial_liquidity: m.initial_liquidity,
             pool_yes: m.pool_yes,
@@ -1428,6 +1428,19 @@ impl PolarisMarket {
         })
     }
 }
+
+/// `2 * product / sum` without forming `2 * product`, which overflows for
+/// `product > i128::MAX / 2` even though `product` itself fits. Writing
+/// `product = q * sum + r` gives `floor(2 * product / sum) = 2q + floor(2r / sum)`
+/// exactly, and `r < sum` keeps `2r` far below `i128::MAX` for any real pool.
+fn pool_value_from(product: i128, sum: i128) -> i128 {
+    let q = product / sum;
+    let r = product % sum;
+    2 * q + 2 * r / sum
+}
+
+#[cfg(test)]
+mod test_valreb_pool_growth;
 
 #[cfg(test)]
 mod test;
