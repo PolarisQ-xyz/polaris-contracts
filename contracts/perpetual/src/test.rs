@@ -2,8 +2,8 @@
 extern crate std;
 
 use super::*;
-use soroban_sdk::testutils::{Address as _, Ledger};
-use soroban_sdk::{token, Address, Env};
+use soroban_sdk::testutils::{Address as _, Events as _, Ledger, MockAuth, MockAuthInvoke};
+use soroban_sdk::{token, Address, Env, IntoVal, TryFromVal};
 
 /// Same wire-format encoder as `polaris-market/src/test.rs` — duplicated
 /// deliberately, not extracted: this is test-only scaffolding for a mock
@@ -572,6 +572,90 @@ fn propose_admin_rejects_a_non_admin_caller() {
 
     assert_eq!(client.try_propose_admin(&stranger, &new_admin), Err(Ok(Error::Unauthorized)));
     assert_eq!(client.get_pending_admin(), None);
+}
+
+// ---------- decrease-only fee curve (#42) ----------
+
+/// Same helper as `polaris-market/src/test.rs`'s `assert_last_event`.
+fn assert_last_event<T, D>(h: &Harness, topics: T, data: D)
+where
+    T: IntoVal<Env, soroban_sdk::Vec<soroban_sdk::Val>>,
+    D: IntoVal<Env, soroban_sdk::Val>,
+{
+    let all = h.env.events().all();
+    let (_, last_topics, last_data) = all.last().expect("no events emitted");
+    let want_topics = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &topics.into_val(&h.env)).unwrap();
+    let want_data = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &data.into_val(&h.env)).unwrap();
+    assert_eq!(
+        soroban_sdk::xdr::ScVal::try_from_val(&h.env, &last_topics).unwrap(),
+        want_topics,
+        "event topics mismatch"
+    );
+    assert_eq!(
+        soroban_sdk::xdr::ScVal::try_from_val(&h.env, &last_data).unwrap(),
+        want_data,
+        "event data mismatch"
+    );
+}
+
+#[test]
+fn set_fee_curve_rejects_any_increase_and_leaves_the_curve_untouched() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+
+    assert_eq!(client.try_set_fee_curve(&101, &20), Err(Ok(Error::FeeIncreaseNotAllowed)));
+    assert_eq!(client.try_set_fee_curve(&100, &21), Err(Ok(Error::FeeIncreaseNotAllowed)));
+    let m = client.get_market();
+    assert_eq!((m.base_fee_bps, m.min_fee_bps), (100, 20));
+}
+
+#[test]
+fn set_fee_curve_rejects_min_above_base() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+
+    assert_eq!(client.try_set_fee_curve(&50, &60), Err(Ok(Error::InvalidFeeBps)));
+    let m = client.get_market();
+    assert_eq!((m.base_fee_bps, m.min_fee_bps), (100, 20));
+}
+
+#[test]
+fn set_fee_curve_rejects_after_terminate() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    client.terminate(&h.admin);
+
+    assert_eq!(client.try_set_fee_curve(&50, &10), Err(Ok(Error::MarketNotOpen)));
+}
+
+#[test]
+fn set_fee_curve_by_a_non_admin_fails_auth() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let stranger = Address::generate(&h.env);
+
+    // Only the stranger has authorised this call; the stored admin has not.
+    h.env.mock_auths(&[MockAuth {
+        address: &stranger,
+        invoke: &MockAuthInvoke {
+            contract: &h.market_id,
+            fn_name: "set_fee_curve",
+            args: soroban_sdk::vec![&h.env, 50u32.into_val(&h.env), 10u32.into_val(&h.env)],
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client.try_set_fee_curve(&50, &10).is_err());
+    let m = client.get_market();
+    assert_eq!((m.base_fee_bps, m.min_fee_bps), (100, 20));
+}
+
+#[test]
+fn set_fee_curve_emits_fee_set_with_old_and_new_values() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+
+    client.set_fee_curve(&80, &15);
+    assert_last_event(&h, (symbol_short!("fee_set"),), (100u32, 20u32, 80u32, 15u32));
 }
 
 // ---------- unambiguous error names (#59) ----------
