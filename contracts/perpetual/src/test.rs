@@ -302,6 +302,48 @@ fn double_initialize_rejected() {
     assert_eq!(res, Err(Ok(Error::AlreadyInitialized)));
 }
 
+#[test]
+fn init_returns_the_first_failing_oracle_check_in_documented_order() {
+    // Each leg below fails two checks at once (out-of-range `decimals()` and
+    // no price for the asset); the documented order checks decimals first.
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+    let admin = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(admin.clone());
+    let token_id = sac.address();
+    token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000_000);
+    let lazer_id = env.register(mock_lazer::MockLazer, ());
+    let reflector_id = env.register(mock_sep40::MockSep40, ());
+    let redstone_id = env.register(mock_sep40::MockSep40, ());
+    let price = 1_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2);
+    let ts = env.ledger().timestamp();
+    let oracle = default_price_oracle(&env, &lazer_id, &reflector_id, &redstone_id);
+
+    // Reflector leg: decimals 31 and no price.
+    let reflector_client = mock_sep40::MockSep40Client::new(&env, &reflector_id);
+    reflector_client.set_decimals(&31u32);
+    let client = PolarisPerpetualClient::new(&env, &env.register(PolarisPerpetual, ()));
+    assert_eq!(
+        client.try_initialize(&admin, &token_id, &100u32, &20u32, &treasury, &10_000i128, &Some(oracle.clone())),
+        Err(Ok(Error::ReflectorDecimalsOutOfRange)),
+        "Reflector decimals are checked before its price"
+    );
+    reflector_client.set_decimals(&REFLECTOR_DECIMALS);
+
+    // RedStone leg: Reflector is priced and valid; RedStone has decimals 31
+    // and no price.
+    reflector_client.set_price(&oracle.reflector.asset, &price, &ts);
+    mock_sep40::MockSep40Client::new(&env, &redstone_id).set_decimals(&31u32);
+    let client = PolarisPerpetualClient::new(&env, &env.register(PolarisPerpetual, ()));
+    assert_eq!(
+        client.try_initialize(&admin, &token_id, &100u32, &20u32, &treasury, &10_000i128, &Some(oracle)),
+        Err(Ok(Error::RedstoneDecimalsOutOfRange)),
+        "RedStone decimals are checked before its price, matching the Reflector leg"
+    );
+}
+
 // ---------- transfer ----------
 
 #[test]
