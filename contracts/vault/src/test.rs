@@ -195,6 +195,28 @@ fn withdraw_beyond_balance_fails() {
 }
 
 #[test]
+fn seed_market_records_the_market_and_moves_capital() {
+    let h = setup();
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 5_000);
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    client.deposit(&lp, &1_000);
+
+    let market = Address::generate(&h.env);
+    assert!(!client.is_market_seeded(&market));
+
+    client.seed_market(&h.admin, &market, &600);
+    assert!(client.is_market_seeded(&market));
+    assert_eq!(client.get_balance(), 400);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&market), 600);
+
+    let not_admin = Address::generate(&h.env);
+    let result = client.try_seed_market(&not_admin, &market, &100);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.get_balance(), 400);
+}
+
+#[test]
 fn deposit_before_initialize_rejected() {
     let env = Env::default();
     env.mock_all_auths();
