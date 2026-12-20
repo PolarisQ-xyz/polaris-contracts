@@ -25,7 +25,6 @@ const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 const EVENT_ADMIN_PROPOSED: Symbol = symbol_short!("admin_prop");
 const EVENT_ADMIN_ACCEPTED: Symbol = symbol_short!("admin_acc");
 const EVENT_ADMIN_PROPOSAL_CANCELLED: Symbol = symbol_short!("admin_canc");
-const EVENT_ADMIN_PROPOSAL_EXPIRED: Symbol = symbol_short!("admin_exp");
 
 #[contracterror]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,9 +73,13 @@ impl Vault {
     }
 
     pub fn get_pending_admin(env: Env) -> Option<Address> {
+        // An expired proposal is reported as absent. It is left in storage
+        // (an `Err` return would roll back any cleanup), and is overwritten
+        // by the next `propose_admin` or removed by `cancel_admin_proposal`.
         env.storage()
             .instance()
             .get::<_, PendingAdmin>(&STORAGE_KEY_PENDING_ADMIN)
+            .filter(|p| env.ledger().timestamp() <= p.expires_at)
             .map(|p| p.proposed)
     }
 
@@ -154,12 +157,9 @@ impl Vault {
             return Err(Error::Unauthorized);
         }
         new_admin.require_auth();
+        // No state change before this return: a failed invocation rolls back
+        // its writes and events, so cleanup here would never persist.
         if env.ledger().timestamp() > pending.expires_at {
-            env.storage().instance().remove(&STORAGE_KEY_PENDING_ADMIN);
-            env.events().publish(
-                (EVENT_ADMIN_PROPOSAL_EXPIRED, new_admin),
-                pending.expires_at,
-            );
             return Err(Error::ProposalExpired);
         }
         env.storage().instance().remove(&STORAGE_KEY_PENDING_ADMIN);

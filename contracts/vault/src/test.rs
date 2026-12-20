@@ -355,9 +355,12 @@ fn expired_admin_proposal_is_rejected() {
     // Jump past the 7-day proposal window.
     h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 7 * DAY + 1);
 
+    // An expired proposal is no longer reported as pending.
+    assert_eq!(client.get_pending_admin(), None);
+
     let result = client.try_accept_admin(&new_admin);
     assert_eq!(result, Err(Ok(Error::ProposalExpired)));
-    // The stale proposal is cleared and the admin is unchanged.
+    // The admin is unchanged and the expired proposal is still rejected.
     assert_eq!(client.get_pending_admin(), None);
     assert_eq!(client.get_admin(), h.admin);
 }
