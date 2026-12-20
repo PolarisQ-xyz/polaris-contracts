@@ -109,7 +109,7 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 4 | `InsufficientShares` | Caller lacks vault shares | `withdraw` | "Insufficient shares." |
 | 5 | `InsufficientBalance` | Vault lacks underlying balance | `withdraw` | "Insufficient balance." |
 | 6 | `Unauthorized` | Caller is not the admin | admin-only entrypoints | "Not authorized." |
-| 7 | `Paused` | Admin paused deposits/withdrawals | `deposit`, `withdraw` | "Vault is paused." |
+| 7 | `Paused` | Admin paused deposits | `deposit` | "Vault is paused." |
 
 ## `polaris-smart-wallet`
 

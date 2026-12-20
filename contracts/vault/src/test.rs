@@ -470,3 +470,67 @@ fn redeem_from_market_traps_when_the_vault_holds_only_losing_shares() {
     // Post-#5: `assert_eq!(result, Err(Ok(Error::NothingToRedeem)))`.
     vault_client.redeem_from_market(&h.admin, &market_id);
 }
+
+// ---------- deposit pause ----------
+
+#[test]
+fn pause_deposits_blocks_deposit_but_not_withdraw() {
+    let h = setup();
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 5_000);
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    client.deposit(&lp, &1_000);
+
+    client.pause_deposits(&h.admin);
+    let result = client.try_deposit(&lp, &100);
+    assert_eq!(result, Err(Ok(Error::Paused)));
+    assert_eq!(client.get_balance(), 1_000);
+
+    // Withdraw is unaffected by the deposit pause.
+    let recipient = Address::generate(&h.env);
+    client.withdraw(&h.admin, &recipient, &400);
+    assert_eq!(client.get_balance(), 600);
+
+    client.unpause_deposits(&h.admin);
+    client.deposit(&lp, &100);
+    assert_eq!(client.get_balance(), 700);
+}
+
+#[test]
+fn pause_and_unpause_deposits_require_the_admin() {
+    let h = setup();
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    let not_admin = Address::generate(&h.env);
+
+    assert_eq!(client.try_pause_deposits(&not_admin), Err(Ok(Error::Unauthorized)));
+    client.pause_deposits(&h.admin);
+    assert_eq!(client.try_unpause_deposits(&not_admin), Err(Ok(Error::Unauthorized)));
+
+    // The failed unpause changed nothing: deposits are still halted.
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 1_000);
+    assert_eq!(client.try_deposit(&lp, &100), Err(Ok(Error::Paused)));
+}
+
+#[test]
+fn deposit_pause_survives_admin_rotation_and_only_the_new_admin_can_lift_it() {
+    let h = setup();
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    let new_admin = Address::generate(&h.env);
+
+    client.pause_deposits(&h.admin);
+    client.propose_admin(&h.admin, &new_admin);
+    client.accept_admin(&new_admin);
+
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 1_000);
+    assert_eq!(client.try_deposit(&lp, &100), Err(Ok(Error::Paused)));
+
+    // The old admin can no longer lift the pause.
+    assert_eq!(client.try_unpause_deposits(&h.admin), Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.try_deposit(&lp, &100), Err(Ok(Error::Paused)));
+
+    client.unpause_deposits(&new_admin);
+    client.deposit(&lp, &100);
+    assert_eq!(client.get_balance(), 100);
+}

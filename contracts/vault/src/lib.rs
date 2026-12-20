@@ -17,6 +17,9 @@ const STORAGE_KEY_PENDING_ADMIN: Symbol = symbol_short!("pending");
 /// `market_id -> ()` for every market this vault has seeded via
 /// `seed_market` — the on-chain record of what capital is deployed where.
 const STORAGE_KEY_MARKETS: Symbol = symbol_short!("markets");
+/// Present (and `true`) while deposits are halted by `pause_deposits`.
+/// A missing key reads as "not paused", so existing instances need no migration.
+const STORAGE_KEY_DEPOSITS_PAUSED: Symbol = symbol_short!("deppause");
 
 /// How long a pending admin proposal stays acceptable. After this window the
 /// proposal is dead and `accept_admin` rejects it.
@@ -26,6 +29,8 @@ const EVENT_ADMIN_PROPOSED: Symbol = symbol_short!("admin_prop");
 const EVENT_ADMIN_ACCEPTED: Symbol = symbol_short!("admin_acc");
 const EVENT_ADMIN_PROPOSAL_CANCELLED: Symbol = symbol_short!("admin_canc");
 const EVENT_ADMIN_PROPOSAL_EXPIRED: Symbol = symbol_short!("admin_exp");
+const EVENT_DEPOSITS_PAUSED: Symbol = symbol_short!("dpaused");
+const EVENT_DEPOSITS_UNPAUSED: Symbol = symbol_short!("dunpaused");
 
 #[contracterror]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,6 +41,7 @@ pub enum Error {
     Unauthorized = 3,
     NoPendingAdmin = 4,
     ProposalExpired = 5,
+    Paused = 7,
 }
 
 #[contracttype]
@@ -73,6 +79,10 @@ impl Vault {
         env.storage().instance().get(&STORAGE_KEY_TOTAL_DEPOSITED).unwrap_or(0)
     }
 
+    fn deposits_paused(env: &Env) -> bool {
+        env.storage().instance().get(&STORAGE_KEY_DEPOSITS_PAUSED).unwrap_or(false)
+    }
+
     pub fn get_pending_admin(env: Env) -> Option<Address> {
         env.storage()
             .instance()
@@ -84,6 +94,9 @@ impl Vault {
         if !env.storage().instance().has(&STORAGE_KEY_ADMIN) {
             return Err(Error::NotInitialized);
         }
+        if Self::deposits_paused(&env) {
+            return Err(Error::Paused);
+        }
         from.require_auth();
         let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
         token::Client::new(&env, &token_id).transfer(&from, &env.current_contract_address(), &amount);
@@ -91,6 +104,29 @@ impl Vault {
         let total = Self::get_total_deposited(env.clone()) + amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
         env.storage().instance().set(&STORAGE_KEY_TOTAL_DEPOSITED, &total);
+        Ok(())
+    }
+
+    /// Halts `deposit` only; `withdraw` and admin rotation keep working.
+    pub fn pause_deposits(env: Env, admin: Address) -> Result<(), Error> {
+        let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
+        if admin != stored {
+            return Err(Error::Unauthorized);
+        }
+        admin.require_auth();
+        env.storage().instance().set(&STORAGE_KEY_DEPOSITS_PAUSED, &true);
+        env.events().publish((EVENT_DEPOSITS_PAUSED,), ());
+        Ok(())
+    }
+
+    pub fn unpause_deposits(env: Env, admin: Address) -> Result<(), Error> {
+        let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
+        if admin != stored {
+            return Err(Error::Unauthorized);
+        }
+        admin.require_auth();
+        env.storage().instance().remove(&STORAGE_KEY_DEPOSITS_PAUSED);
+        env.events().publish((EVENT_DEPOSITS_UNPAUSED,), ());
         Ok(())
     }
 
