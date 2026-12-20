@@ -22,8 +22,8 @@
 //!   just a different Pyth product line) before trusting it, and marks the
 //!   winning side; `cancel` is the permissionless liveness backstop if no
 //!   valid, mutually-agreeing update ever arrives.
-//! - `redeem` pays out 1:1 collateral per winning share (or per share of
-//!   either side, if cancelled).
+//! - `redeem` pays out 1:1 collateral per winning share. If cancelled, each
+//!   YES or NO share redeems for 0.5 collateral (a matched pair for 1).
 //!
 //! ## Collateral token requirements (see #79)
 //!
@@ -1255,7 +1255,8 @@ impl PolarisMarket {
     }
 
     /// Permissionless liveness backstop: if nobody ever settles, anyone can
-    /// cancel after `expiry + grace_period`. Both sides then redeem 1:1.
+    /// cancel after `expiry + grace_period`. Each YES or NO share then
+    /// redeems for 0.5 collateral (a matched pair for 1).
     pub fn cancel(env: Env) -> Result<(), Error> {
         let mut m = load_market(&env)?;
         if m.status != MarketStatus::Open {
