@@ -56,12 +56,12 @@ const REFLECTOR_RESOLUTION_SECS: u32 = 300;
 const REFLECTOR_MAX_STALENESS_SECS: u64 = 600; // comfortably above resolution
 const REFLECTOR_TOLERANCE_BPS: u32 = 150; // matches the off-chain Lazer-vs-Hermes check's figure
 
-struct Harness {
-    env: Env,
-    market_id: Address,
+pub(crate) struct Harness {
+    pub(crate) env: Env,
+    pub(crate) market_id: Address,
     lazer_id: Address,
     reflector_id: Address,
-    token_id: Address,
+    pub(crate) token_id: Address,
     admin: Address,
     treasury: Address,
     expiry: u64,
@@ -93,7 +93,7 @@ fn default_redstone_config(_env: &Env, redstone_id: &Address) -> OracleFeedConfi
     }
 }
 
-fn setup(strike_cents: i128, initial_liquidity: i128) -> Harness {
+pub(crate) fn setup(strike_cents: i128, initial_liquidity: i128) -> Harness {
     setup_with_fees(strike_cents, initial_liquidity, 100, 20)
 }
 
@@ -230,7 +230,7 @@ pub(crate) fn fund(h: &Harness, who: &Address, amount: i128) {
 /// collateral balance always equals the outstanding `total_supply` (the
 /// number of shares still redeemable), so no holder can ever be starved by
 /// an earlier holder's payout.
-fn assert_solvent(h: &Harness) {
+pub(crate) fn assert_solvent(h: &Harness) {
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     let m = client.get_market();
     let balance = token::Client::new(&h.env, &h.token_id).balance(&h.market_id);

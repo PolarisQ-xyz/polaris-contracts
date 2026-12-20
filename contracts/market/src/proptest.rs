@@ -19,6 +19,7 @@ extern crate std;
 use super::test::{assert_solvent, fund, setup, Harness};
 use super::*;
 use proptest::prelude::*;
+use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::{token, Address};
 
@@ -29,7 +30,7 @@ const USERS: usize = 4;
 const MAX_OPS: usize = 24;
 const INITIAL_LIQUIDITY: i128 = 10_000;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
     Split { user: u8, amount: i128 },
     Merge { user: u8, amount: i128 },
@@ -130,18 +131,44 @@ fn run(sequence: &[Op]) {
     assert_eq!(bal, client.get_market().total_supply);
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: CASES,
-        rng_algorithm: proptest::test_runner::RngAlgorithm::ChaCha,
-        ..ProptestConfig::default()
-    })]
+/// A runner whose RNG is fixed by `SEED`, so the generated sequences are the
+/// same on every run and on every machine.
+fn seeded_runner() -> TestRunner {
+    TestRunner::new_with_rng(
+        ProptestConfig {
+            cases: CASES,
+            ..ProptestConfig::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, &SEED),
+    )
+}
 
-    /// Random trade sequences preserve solvency and pool depth.
-    #[test]
-    fn random_trade_sequences_preserve_solvency(sequence in ops()) {
-        run(&sequence);
-    }
+/// The first `n` op sequences the seeded generator yields.
+fn sample_sequences(n: usize) -> std::vec::Vec<std::vec::Vec<Op>> {
+    let mut runner = seeded_runner();
+    (0..n)
+        .map(|_| ops().new_tree(&mut runner).expect("generate").current())
+        .collect()
+}
+
+/// Random trade sequences preserve solvency and pool depth.
+#[test]
+fn random_trade_sequences_preserve_solvency() {
+    seeded_runner()
+        .run(&ops(), |sequence| {
+            run(&sequence);
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// The seed is what makes a CI failure replayable: two runs must generate
+/// identical op sequences, in the same order.
+#[test]
+fn seed_reproduces_op_sequences() {
+    let first = sample_sequences(CASES as usize);
+    let second = sample_sequences(CASES as usize);
+    assert_eq!(first, second);
 }
 
 /// Named regression test for the first counterexample this harness found:
@@ -151,7 +178,7 @@ proptest! {
 /// from 10_000 down to 1.
 #[test]
 fn regression_buy_cannot_drain_a_reserve() {
-    let (h, users) = setup();
+    let (h, users) = fresh_market();
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     let user = users[0].clone();
 
@@ -166,7 +193,7 @@ fn regression_buy_cannot_drain_a_reserve() {
 /// reserves (the balance check has to precede the swap math).
 #[test]
 fn regression_sell_without_shares_is_a_no_op() {
-    let (h, users) = setup();
+    let (h, users) = fresh_market();
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     let user = users[0].clone();
 
@@ -184,7 +211,7 @@ fn regression_sell_without_shares_is_a_no_op() {
 /// ordering, not credit-then-debit).
 #[test]
 fn regression_transfer_beyond_balance_credits_nobody() {
-    let (h, users) = setup();
+    let (h, users) = fresh_market();
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     let (from, to) = (users[0].clone(), users[1].clone());
 
@@ -196,12 +223,4 @@ fn regression_transfer_beyond_balance_credits_nobody() {
     assert_eq!(client.get_position(&from), (1_000, 1_000));
     assert_eq!(client.get_position(&to), (0, 0));
     check(&h);
-}
-
-/// The seed is part of the contract with CI: a failure must be replayable.
-#[test]
-fn harness_seed_is_stable() {
-    assert_eq!(SEED.len(), 32);
-    let env = Env::default();
-    let _ = env;
 }
