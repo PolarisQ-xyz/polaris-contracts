@@ -369,6 +369,9 @@ mod test_rdj_transfer;
 #[cfg(test)]
 mod test_rdj_init;
 
+#[cfg(test)]
+mod test_rdj_slippage;
+
 #[contract]
 pub struct PolarisPerpetual;
 
