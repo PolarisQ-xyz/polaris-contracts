@@ -229,8 +229,7 @@ impl SmartWalletFactory {
         touch(&env);
         // On-chain index of deployed wallets: topic (deploy, wallet address),
         // data = the passkey public key the wallet is bound to.
-        env.events()
-            .publish((symbol_short!("deploy"), address.clone()), public_key);
+        events::Deploy { wallet: address.clone(), public_key }.publish(&env);
         Ok(address)
     }
 
@@ -261,6 +260,8 @@ impl SmartWalletFactory {
         (address, Self::is_deployed(env, public_key))
     }
 }
+
+mod events;
 
 #[cfg(test)]
 mod test;

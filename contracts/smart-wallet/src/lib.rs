@@ -139,6 +139,7 @@ use soroban_sdk::{
 };
 
 mod base64_url;
+mod events;
 
 #[cfg(test)]
 mod test;
@@ -212,7 +213,7 @@ impl SmartWallet {
             .instance()
             .set(&STORAGE_KEY_RP_ID_HASH, &rp_id_hash);
         touch(&env);
-        env.events().publish((symbol_short!("init"),), origin);
+        events::Init { origin }.publish(&env);
         Ok(())
     }
 
