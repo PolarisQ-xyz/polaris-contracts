@@ -205,10 +205,7 @@ impl SmartWalletFactory {
             .get(&STORAGE_KEY_ORIGIN)
             .ok_or(Error::NotInitialized)?;
         let salt = env.crypto().sha256(&public_key.clone().into());
-        let address = env
-            .deployer()
-            .with_current_contract(salt.clone())
-            .deployed_address();
+        let address = env.deployer().with_current_contract(salt.clone()).deployed_address();
         let existing: Result<Result<BytesN<65>, _>, _> =
             env.try_invoke_contract(&address, &symbol_short!("get_pk"), vec![&env]);
         if let Ok(Ok(existing_pk)) = existing {
@@ -217,10 +214,7 @@ impl SmartWalletFactory {
                 return Ok(address);
             }
         }
-        let address = env
-            .deployer()
-            .with_current_contract(salt)
-            .deploy_v2(wasm_hash, ());
+        let address = env.deployer().with_current_contract(salt).deploy_v2(wasm_hash, ());
         let _: () = env.invoke_contract(
             &address,
             &symbol_short!("init"),

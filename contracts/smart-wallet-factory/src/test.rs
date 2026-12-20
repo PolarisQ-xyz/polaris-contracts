@@ -9,14 +9,12 @@ use soroban_sdk::{testutils::Address as _, Env};
 // A factory necessarily deploys *some* real contract code, so exercising it
 // against a stub Rust struct wouldn't test the thing that actually matters
 // here (deploy_v2 + cross-contract init in one atomic call).
-const SMART_WALLET_WASM: &[u8] =
-    include_bytes!("../../../target/wasm32v1-none/release/polaris_smart_wallet.wasm");
+const SMART_WALLET_WASM: &[u8] = include_bytes!("../../../target/wasm32v1-none/release/polaris_smart_wallet.wasm");
 
 // A second, totally unrelated real contract — stands in for "whatever an
 // attacker might have tried to pass as wasm_hash back when deploy() took
 // one as a parameter" in the regression test below.
-const OTHER_WASM: &[u8] =
-    include_bytes!("../../../target/wasm32v1-none/release/polaris_mock_lazer.wasm");
+const OTHER_WASM: &[u8] = include_bytes!("../../../target/wasm32v1-none/release/polaris_mock_lazer.wasm");
 
 fn sample_pk(env: &Env, tag: u8) -> BytesN<65> {
     let mut bytes = [tag; 65];
@@ -99,7 +97,10 @@ fn same_key_resolves_differently_under_two_factory_instances() {
     let env = Env::default();
     let (factory_a, _) = setup(&env);
     let (factory_b, _) = setup(&env);
-    assert_ne!(factory_a, factory_b, "sanity check: the two factories really are distinct");
+    assert_ne!(
+        factory_a, factory_b,
+        "sanity check: the two factories really are distinct"
+    );
 
     let pk = sample_pk(&env, 5);
     let client_a = SmartWalletFactoryClient::new(&env, &factory_a);
@@ -108,8 +109,7 @@ fn same_key_resolves_differently_under_two_factory_instances() {
     let addr_a = client_a.resolve(&pk);
     let addr_b = client_b.resolve(&pk);
     assert_ne!(
-        addr_a,
-        addr_b,
+        addr_a, addr_b,
         "the same key must resolve to different addresses under different factory instances",
     );
 
@@ -283,7 +283,10 @@ fn initialize_requires_the_admins_own_authorization() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         client.initialize(&admin, &wasm_hash, &test_origin(&env))
     }));
-    assert!(result.is_err(), "initialize without the admin's authorization must fail, not succeed");
+    assert!(
+        result.is_err(),
+        "initialize without the admin's authorization must fail, not succeed"
+    );
 }
 
 // ---------- origin validation at initialize() ----------
@@ -376,6 +379,17 @@ fn deploy_always_uses_the_pinned_wasm_never_a_caller_choice() {
         "sanity check: the two wasms really are different",
     );
 
-    let pk = sample_pk
+    let pk = sample_pk(&env, 9);
+    let client = SmartWalletFactoryClient::new(&env, &factory_id);
+    let address = client.deploy(&pk);
 
-/* … truncated 394 chars — edit only what you need near the top … */
+    let stored_pk: BytesN<65> = env.invoke_contract(
+        &address,
+        &soroban_sdk::Symbol::new(&env, "get_public_key"),
+        soroban_sdk::vec![&env],
+    );
+    assert_eq!(
+        stored_pk, pk,
+        "the deployed contract is a real smart-wallet, not attacker-chosen code"
+    );
+}

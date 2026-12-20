@@ -18,12 +18,7 @@ pub use polaris_mock_redstone as mock_sep40;
 /// timestamp(8, LE µs) + channel(1) + num_feeds(1) + [feed_id(4) +
 /// num_props(1) + properties...]. We only encode price(0), exponent(4), and
 /// feed_update_timestamp(12) — the three properties `settle` reads.
-pub fn build_payload(
-    feed_id: u32,
-    price: i64,
-    exponent: i16,
-    feed_ts_micros: u64,
-) -> std::vec::Vec<u8> {
+pub fn build_payload(feed_id: u32, price: i64, exponent: i16, feed_ts_micros: u64) -> std::vec::Vec<u8> {
     let mut b = std::vec::Vec::new();
     b.extend_from_slice(&2_479_346_549u32.to_le_bytes()); // magic
     b.extend_from_slice(&feed_ts_micros.to_le_bytes()); // top-level timestamp

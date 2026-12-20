@@ -116,12 +116,13 @@ impl Vault {
         let expires_at = env.ledger().timestamp() + ADMIN_PROPOSAL_TTL_SECS;
         env.storage().instance().set(
             &STORAGE_KEY_PENDING_ADMIN,
-            &PendingAdmin { proposed: new_admin.clone(), expires_at },
+            &PendingAdmin {
+                proposed: new_admin.clone(),
+                expires_at,
+            },
         );
-        env.events().publish(
-            (EVENT_ADMIN_PROPOSED, current_admin),
-            (new_admin, expires_at),
-        );
+        env.events()
+            .publish((EVENT_ADMIN_PROPOSED, current_admin), (new_admin, expires_at));
         Ok(())
     }
 
@@ -137,10 +138,8 @@ impl Vault {
             .get(&STORAGE_KEY_PENDING_ADMIN)
             .ok_or(Error::NoPendingAdmin)?;
         env.storage().instance().remove(&STORAGE_KEY_PENDING_ADMIN);
-        env.events().publish(
-            (EVENT_ADMIN_PROPOSAL_CANCELLED, current_admin),
-            pending.proposed,
-        );
+        env.events()
+            .publish((EVENT_ADMIN_PROPOSAL_CANCELLED, current_admin), pending.proposed);
         Ok(())
     }
 
@@ -156,10 +155,8 @@ impl Vault {
         new_admin.require_auth();
         if env.ledger().timestamp() > pending.expires_at {
             env.storage().instance().remove(&STORAGE_KEY_PENDING_ADMIN);
-            env.events().publish(
-                (EVENT_ADMIN_PROPOSAL_EXPIRED, new_admin),
-                pending.expires_at,
-            );
+            env.events()
+                .publish((EVENT_ADMIN_PROPOSAL_EXPIRED, new_admin), pending.expires_at);
             return Err(Error::ProposalExpired);
         }
         env.storage().instance().remove(&STORAGE_KEY_PENDING_ADMIN);

@@ -49,9 +49,7 @@ pub fn valid_sep40_decimals(decimals: u32) -> bool {
 /// fallen below `BUMP_THRESHOLD`. Shared by every Polaris contract so the
 /// bump window can't drift between them (see #11, #132).
 pub fn touch(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(BUMP_THRESHOLD, BUMP_TO);
+    env.storage().instance().extend_ttl(BUMP_THRESHOLD, BUMP_TO);
 }
 
 /// amount_out for a constant-product swap of `amount_in` (post-fee) against
@@ -189,10 +187,7 @@ pub fn to_cents(price: i64, exponent: i16) -> i128 {
 /// that forgets to bounds-check trips in tests rather than silently
 /// producing a wrong price.
 pub fn reflector_price_to_cents(price: i128, decimals: u32) -> i128 {
-    debug_assert!(
-        valid_sep40_decimals(decimals),
-        "decimals out of SEP-40 range"
-    );
+    debug_assert!(valid_sep40_decimals(decimals), "decimals out of SEP-40 range");
     let divisor = 10i128.pow(decimals - 2);
     let half = divisor / 2;
     if price >= 0 {
@@ -356,6 +351,18 @@ pub mod sep40 {
     // spec-driven encoder (the `stellar` CLI's JSON arg parser, and
     // `@stellar/stellar-sdk`'s `contract.Spec.funcArgsToScVals` used by
     // `polaris-oracle`) with "Missing Entry Asset" the moment anything
-    // tried to construct an `OracleFeedConfig` 
+    // tried to construct an `OracleFeedConfig` from outside Rust source.
+    #[contracttype]
+    #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+    pub enum Asset {
+        Stellar(Address),
+        Other(Symbol),
+    }
 
-/* … truncated 280 chars — edit only what you need near the top … */
+    #[contracttype(export = false)]
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct PriceData {
+        pub price: i128,
+        pub timestamp: u64,
+    }
+}

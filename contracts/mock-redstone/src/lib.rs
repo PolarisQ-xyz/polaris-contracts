@@ -91,7 +91,9 @@ impl MockRedstone {
     }
 
     pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
-        Self::prices(&env).get(asset).map(|(price, timestamp)| PriceData { price, timestamp })
+        Self::prices(&env)
+            .get(asset)
+            .map(|(price, timestamp)| PriceData { price, timestamp })
     }
 
     pub fn decimals(env: Env) -> u32 {
@@ -99,11 +101,17 @@ impl MockRedstone {
     }
 
     pub fn resolution(env: Env) -> u32 {
-        env.storage().instance().get(&RESOLUTION_KEY).unwrap_or(DEFAULT_RESOLUTION_SECS)
+        env.storage()
+            .instance()
+            .get(&RESOLUTION_KEY)
+            .unwrap_or(DEFAULT_RESOLUTION_SECS)
     }
 
     fn prices(env: &Env) -> Map<Asset, (i128, u64)> {
-        env.storage().instance().get(&PRICES_KEY).unwrap_or_else(|| Map::new(env))
+        env.storage()
+            .instance()
+            .get(&PRICES_KEY)
+            .unwrap_or_else(|| Map::new(env))
     }
 }
 
@@ -122,7 +130,13 @@ mod test {
         assert_eq!(client.lastprice(&asset), None);
 
         client.set_price(&asset, &123_456i128, &1_000u64);
-        assert_eq!(client.lastprice(&asset), Some(PriceData { price: 123_456, timestamp: 1_000 }));
+        assert_eq!(
+            client.lastprice(&asset),
+            Some(PriceData {
+                price: 123_456,
+                timestamp: 1_000
+            })
+        );
         assert_eq!(client.decimals(), DEFAULT_DECIMALS);
         assert_eq!(client.resolution(), DEFAULT_RESOLUTION_SECS);
     }
@@ -136,8 +150,18 @@ mod test {
         let other = Asset::Other(Symbol::new(&env, "XLM"));
 
         client.set_price(&priced, &123_456i128, &1_000u64);
-        assert_eq!(client.lastprice(&priced), Some(PriceData { price: 123_456, timestamp: 1_000 }));
-        assert_eq!(client.lastprice(&other), None, "an unpriced asset must not see another asset's price");
+        assert_eq!(
+            client.lastprice(&priced),
+            Some(PriceData {
+                price: 123_456,
+                timestamp: 1_000
+            })
+        );
+        assert_eq!(
+            client.lastprice(&other),
+            None,
+            "an unpriced asset must not see another asset's price"
+        );
     }
 
     #[test]

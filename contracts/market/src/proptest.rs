@@ -1,5 +1,4 @@
 #![cfg(test)]
-extern crate std;
 
 //! Proptest harness for the market's core fund-safety invariant: after
 //! *every* successful call, `collateral_token.balance(contract) ==
@@ -15,6 +14,8 @@ extern crate std;
 //! CI is reproducible; proptest's default shrinking is kept on, so any
 //! counterexample it finds is minimal. A found counterexample belongs in
 //! `test.rs` as a named regression test replaying the same op sequence.
+
+extern crate std;
 
 use super::test::{assert_solvent, fund, setup, Harness};
 use super::*;
@@ -42,11 +43,7 @@ enum Op {
 /// generator exercises both the success path and every rejection path
 /// (insufficient balance, pool-depth cap, slippage) without special-casing.
 fn amount() -> impl Strategy<Value = i128> {
-    prop_oneof![
-        1i128..=100i128,
-        1i128..=10_000i128,
-        1i128..=1_000_000i128,
-    ]
+    prop_oneof![1i128..=100i128, 1i128..=10_000i128, 1i128..=1_000_000i128,]
 }
 
 fn user() -> impl Strategy<Value = u8> {
@@ -57,12 +54,14 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         (user(), amount()).prop_map(|(user, amount)| Op::Split { user, amount }),
         (user(), amount()).prop_map(|(user, amount)| Op::Merge { user, amount }),
-        (user(), any::<bool>(), amount())
-            .prop_map(|(user, yes, amount)| Op::Buy { user, yes, amount }),
-        (user(), any::<bool>(), amount())
-            .prop_map(|(user, yes, amount)| Op::Sell { user, yes, amount }),
-        (user(), user(), any::<bool>(), amount())
-            .prop_map(|(from, to, yes, amount)| Op::Transfer { from, to, yes, amount }),
+        (user(), any::<bool>(), amount()).prop_map(|(user, yes, amount)| Op::Buy { user, yes, amount }),
+        (user(), any::<bool>(), amount()).prop_map(|(user, yes, amount)| Op::Sell { user, yes, amount }),
+        (user(), user(), any::<bool>(), amount()).prop_map(|(from, to, yes, amount)| Op::Transfer {
+            from,
+            to,
+            yes,
+            amount
+        }),
     ]
 }
 

@@ -109,7 +109,10 @@ mod tests {
         let src31 = [0u8; 31];
         let out31 = encode_to_vec(&src31);
         assert_eq!(out31.len(), 44);
-        assert_eq!(out31, b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".map(|b| if b == b'=' { b'A' } else { b }));
+        assert_eq!(
+            out31,
+            b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".map(|b| if b == b'=' { b'A' } else { b })
+        );
 
         let src33 = [0u8; 33];
         let out33 = encode_to_vec(&src33);

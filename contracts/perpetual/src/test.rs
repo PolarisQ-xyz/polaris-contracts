@@ -63,7 +63,12 @@ struct Harness {
     treasury: Address,
 }
 
-fn default_price_oracle(env: &Env, lazer_id: &Address, reflector_id: &Address, redstone_id: &Address) -> PriceOracleConfig {
+fn default_price_oracle(
+    env: &Env,
+    lazer_id: &Address,
+    reflector_id: &Address,
+    redstone_id: &Address,
+) -> PriceOracleConfig {
     PriceOracleConfig {
         lazer_contract: lazer_id.clone(),
         feed_id: FEED_ID,
@@ -128,9 +133,26 @@ fn setup_with_fees(initial_liquidity: i128, with_oracle: bool, base_fee_bps: u32
     }
 
     let client = PolarisPerpetualClient::new(&env, &market_id);
-    client.initialize(&admin, &token_id, &base_fee_bps, &min_fee_bps, &treasury, &initial_liquidity, &price_oracle);
+    client.initialize(
+        &admin,
+        &token_id,
+        &base_fee_bps,
+        &min_fee_bps,
+        &treasury,
+        &initial_liquidity,
+        &price_oracle,
+    );
 
-    Harness { env, market_id, lazer_id, reflector_id, redstone_id, token_id, admin, treasury }
+    Harness {
+        env,
+        market_id,
+        lazer_id,
+        reflector_id,
+        redstone_id,
+        token_id,
+        admin,
+        treasury,
+    }
 }
 
 fn fund(h: &Harness, who: &Address, amount: i128) {
@@ -140,14 +162,18 @@ fn fund(h: &Harness, who: &Address, amount: i128) {
 fn set_reflector_price_cents(h: &Harness, cents: i128) {
     let client = mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id);
     let price = cents * 10i128.pow(REFLECTOR_DECIMALS - 2);
-    let asset = default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id).reflector.asset;
+    let asset = default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id)
+        .reflector
+        .asset;
     client.set_price(&asset, &price, &h.env.ledger().timestamp());
 }
 
 fn set_redstone_price_cents(h: &Harness, cents: i128) {
     let client = mock_sep40::MockSep40Client::new(&h.env, &h.redstone_id);
     let price = cents * 10i128.pow(REFLECTOR_DECIMALS - 2);
-    let asset = default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id).redstone.asset;
+    let asset = default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id)
+        .redstone
+        .asset;
     client.set_price(&asset, &price, &h.env.ledger().timestamp());
 }
 
@@ -208,19 +234,30 @@ mod mock_sep40 {
         }
 
         pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
-            Self::prices(&env).get(asset).map(|(price, timestamp)| PriceData { price, timestamp })
+            Self::prices(&env)
+                .get(asset)
+                .map(|(price, timestamp)| PriceData { price, timestamp })
         }
 
         pub fn decimals(env: Env) -> u32 {
-            env.storage().instance().get(&DECIMALS_KEY).unwrap_or(super::REFLECTOR_DECIMALS)
+            env.storage()
+                .instance()
+                .get(&DECIMALS_KEY)
+                .unwrap_or(super::REFLECTOR_DECIMALS)
         }
 
         pub fn resolution(env: Env) -> u32 {
-            env.storage().instance().get(&RESOLUTION_KEY).unwrap_or(super::REFLECTOR_RESOLUTION_SECS)
+            env.storage()
+                .instance()
+                .get(&RESOLUTION_KEY)
+                .unwrap_or(super::REFLECTOR_RESOLUTION_SECS)
         }
 
         fn prices(env: &Env) -> Map<Asset, (i128, u64)> {
-            env.storage().instance().get(&PRICES_KEY).unwrap_or_else(|| Map::new(env))
+            env.storage()
+                .instance()
+                .get(&PRICES_KEY)
+                .unwrap_or_else(|| Map::new(env))
         }
     }
 }
@@ -229,7 +266,10 @@ fn assert_solvent(h: &Harness) {
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
     let m = client.get_market();
     let bal = token::Client::new(&h.env, &h.token_id).balance(&h.market_id);
-    assert_eq!(bal, m.total_supply as i128, "collateral balance must always equal total_supply");
+    assert_eq!(
+        bal, m.total_supply as i128,
+        "collateral balance must always equal total_supply"
+    );
 }
 
 // ---------- initialize ----------
@@ -275,7 +315,15 @@ fn init_rejects_an_oversize_staleness_window_on_either_leg() {
     let market_id = env.register(PolarisPerpetual, ());
     let client = PolarisPerpetualClient::new(&env, &market_id);
     assert_eq!(
-        client.try_initialize(&admin, &token_id, &100u32, &20u32, &treasury, &10_000i128, &Some(wide_reflector)),
+        client.try_initialize(
+            &admin,
+            &token_id,
+            &100u32,
+            &20u32,
+            &treasury,
+            &10_000i128,
+            &Some(wide_reflector)
+        ),
         Err(Ok(Error::InvalidReflectorConfig)),
         "a Reflector staleness window above MAX_STALENESS_SECS must be rejected"
     );
@@ -285,7 +333,15 @@ fn init_rejects_an_oversize_staleness_window_on_either_leg() {
     let market_id = env.register(PolarisPerpetual, ());
     let client = PolarisPerpetualClient::new(&env, &market_id);
     assert_eq!(
-        client.try_initialize(&admin, &token_id, &100u32, &20u32, &treasury, &10_000i128, &Some(wide_redstone)),
+        client.try_initialize(
+            &admin,
+            &token_id,
+            &100u32,
+            &20u32,
+            &treasury,
+            &10_000i128,
+            &Some(wide_redstone)
+        ),
         Err(Ok(Error::InvalidRedstoneConfig)),
         "same oversize cap applies to the RedStone leg"
     );
@@ -296,8 +352,18 @@ fn double_initialize_rejected() {
     let h = setup(10_000, true);
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
     let res = client.try_initialize(
-        &h.admin, &h.token_id, &100u32, &20u32, &h.treasury, &10_000i128,
-        &Some(default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id)),
+        &h.admin,
+        &h.token_id,
+        &100u32,
+        &20u32,
+        &h.treasury,
+        &10_000i128,
+        &Some(default_price_oracle(
+            &h.env,
+            &h.lazer_id,
+            &h.reflector_id,
+            &h.redstone_id,
+        )),
     );
     assert_eq!(res, Err(Ok(Error::AlreadyInitialized)));
 }
@@ -386,7 +452,10 @@ fn buy_then_sell_returns_close_to_original_minus_fees() {
     // Round trip should return close to the original, minus fees and
     // any small rounding — never more than the starting balance.
     assert!(end <= start, "round trip must not create collateral");
-    assert!(end >= start - 10, "round trip should return close to original minus fees");
+    assert!(
+        end >= start - 10,
+        "round trip should return close to original minus fees"
+    );
     assert_solvent(&h);
 }
 

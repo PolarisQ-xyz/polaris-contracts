@@ -84,9 +84,8 @@ use soroban_sdk::{contract, contracterror, contractimpl, contracttype, symbol_sh
 use pyth_lazer_stellar_sdk::PythLazerClient;
 
 use polaris_ctf_math::{
-    apply_fee, cpmm_out, cpmm_sell_out, effective_fee_bps as shared_effective_fee_bps,
-    sep40::Sep40Client,
-    to_cents, verify_oracle_corroboration, OracleCheckError, OracleFeedConfig, MAX_STALENESS_SECS,
+    apply_fee, cpmm_out, cpmm_sell_out, effective_fee_bps as shared_effective_fee_bps, sep40::Sep40Client, to_cents,
+    verify_oracle_corroboration, OracleCheckError, OracleFeedConfig, MAX_STALENESS_SECS,
 };
 
 /// Protocol fee ceiling: 1000 bps = 10%. Same figure as `polaris-market`.
@@ -298,7 +297,10 @@ fn touch(env: &Env) {
 }
 
 fn load_market(env: &Env) -> Result<Perpetual, Error> {
-    env.storage().instance().get(&DataKey::Market).ok_or(Error::NotInitialized)
+    env.storage()
+        .instance()
+        .get(&DataKey::Market)
+        .ok_or(Error::NotInitialized)
 }
 
 fn is_paused(env: &Env) -> bool {
@@ -315,7 +317,10 @@ fn load_price_oracle(env: &Env) -> Option<PriceOracleConfig> {
 }
 
 fn balance_of(env: &Env, side: Prediction, addr: &Address) -> i128 {
-    env.storage().persistent().get(&DataKey::Balance(side, addr.clone())).unwrap_or(0)
+    env.storage()
+        .persistent()
+        .get(&DataKey::Balance(side, addr.clone()))
+        .unwrap_or(0)
 }
 
 fn set_balance(env: &Env, side: Prediction, addr: &Address, amount: i128) {
@@ -501,7 +506,11 @@ impl PolarisPerpetual {
             // literal — see `PriceOracleConfig`'s doc comment.
             env.storage().instance().set(
                 &DataKey::PriceOracle,
-                &PriceOracleConfig { reflector_decimals_at_init, redstone_decimals_at_init, ..oracle.clone() },
+                &PriceOracleConfig {
+                    reflector_decimals_at_init,
+                    redstone_decimals_at_init,
+                    ..oracle.clone()
+                },
             );
         }
 
@@ -585,7 +594,10 @@ impl PolarisPerpetual {
         m.base_fee_bps = base_fee_bps;
         m.min_fee_bps = min_fee_bps;
         save_market(&env, &m);
-        env.events().publish((symbol_short!("fee_set"),), (old_base, old_min, base_fee_bps, min_fee_bps));
+        env.events().publish(
+            (symbol_short!("fee_set"),),
+            (old_base, old_min, base_fee_bps, min_fee_bps),
+        );
         Ok(())
     }
 
@@ -606,7 +618,8 @@ impl PolarisPerpetual {
         credit(&env, Prediction::No, &user, amount);
         m.total_supply += amount;
         save_market(&env, &m);
-        env.events().publish((symbol_short!("split"), user), (amount, m.total_supply));
+        env.events()
+            .publish((symbol_short!("split"), user), (amount, m.total_supply));
         Ok(())
     }
 
@@ -627,7 +640,8 @@ impl PolarisPerpetual {
         token::Client::new(&env, &m.collateral).transfer(&env.current_contract_address(), &user, &amount);
         m.total_supply -= amount;
         save_market(&env, &m);
-        env.events().publish((symbol_short!("merge"), user), (amount, m.total_supply));
+        env.events()
+            .publish((symbol_short!("merge"), user), (amount, m.total_supply));
         Ok(())
     }
 
@@ -679,7 +693,14 @@ impl PolarisPerpetual {
         save_market(&env, &m);
         env.events().publish(
             (symbol_short!("buy"), user, prediction),
-            (collateral_amount, amount_out, fee_bps, m.pool_yes, m.pool_no, m.total_supply),
+            (
+                collateral_amount,
+                amount_out,
+                fee_bps,
+                m.pool_yes,
+                m.pool_no,
+                m.total_supply,
+            ),
         );
         Ok(collateral_amount + amount_out)
     }
@@ -730,7 +751,14 @@ impl PolarisPerpetual {
         save_market(&env, &m);
         env.events().publish(
             (symbol_short!("sell"), user, prediction),
-            (shares_in, collateral_out, fee_bps, m.pool_yes, m.pool_no, m.total_supply),
+            (
+                shares_in,
+                collateral_out,
+                fee_bps,
+                m.pool_yes,
+                m.pool_no,
+                m.total_supply,
+            ),
         );
         Ok(collateral_out)
     }
@@ -756,7 +784,8 @@ impl PolarisPerpetual {
         }
         debit(&env, prediction, &from, amount)?;
         credit(&env, prediction, &to, amount);
-        env.events().publish((symbol_short!("xfer"), from, to, prediction), amount);
+        env.events()
+            .publish((symbol_short!("xfer"), from, to, prediction), amount);
         Ok(())
     }
 
@@ -778,7 +807,11 @@ impl PolarisPerpetual {
         let client = PythLazerClient::new(&env, &oracle.lazer_contract);
         let verified = client.verify_update(&payload).map_err(|_| Error::InvalidPayload)?;
 
-        let feed = verified.feeds.iter().find(|f| f.feed_id == oracle.feed_id).ok_or(Error::FeedNotFound)?;
+        let feed = verified
+            .feeds
+            .iter()
+            .find(|f| f.feed_id == oracle.feed_id)
+            .ok_or(Error::FeedNotFound)?;
         let price = feed.price.ok_or(Error::InvalidPayload)?;
         if price <= 0 {
             return Err(Error::InvalidPayload);
@@ -799,24 +832,36 @@ impl PolarisPerpetual {
         // Unanimous dual corroboration — see the module doc and
         // `PriceOracleConfig`'s doc comment. No mutation of `m` has
         // happened yet, so every early return below is a clean revert.
-        verify_oracle_corroboration(&env, &oracle.reflector, oracle.reflector_decimals_at_init, now, final_cents)
-            .map_err(|e| match e {
-                OracleCheckError::Unavailable => Error::ReflectorPriceUnavailable,
-                OracleCheckError::Stale => Error::ReflectorPriceStale,
-                OracleCheckError::DecimalsInvalid => Error::ReflectorDecimalsOutOfRange,
-                OracleCheckError::DecimalsChanged => Error::ReflectorDecimalsDriftedSinceInit,
-                OracleCheckError::FutureDated => Error::ReflectorPriceFutureDated,
-                OracleCheckError::Divergent => Error::OracleDivergence,
-            })?;
-        verify_oracle_corroboration(&env, &oracle.redstone, oracle.redstone_decimals_at_init, now, final_cents)
-            .map_err(|e| match e {
-                OracleCheckError::Unavailable => Error::RedstonePriceUnavailable,
-                OracleCheckError::Stale => Error::RedstonePriceStale,
-                OracleCheckError::DecimalsInvalid => Error::RedstoneDecimalsOutOfRange,
-                OracleCheckError::DecimalsChanged => Error::RedstoneDecimalsDriftedSinceInit,
-                OracleCheckError::FutureDated => Error::RedstonePriceFutureDated,
-                OracleCheckError::Divergent => Error::OracleDivergence,
-            })?;
+        verify_oracle_corroboration(
+            &env,
+            &oracle.reflector,
+            oracle.reflector_decimals_at_init,
+            now,
+            final_cents,
+        )
+        .map_err(|e| match e {
+            OracleCheckError::Unavailable => Error::ReflectorPriceUnavailable,
+            OracleCheckError::Stale => Error::ReflectorPriceStale,
+            OracleCheckError::DecimalsInvalid => Error::ReflectorDecimalsOutOfRange,
+            OracleCheckError::DecimalsChanged => Error::ReflectorDecimalsDriftedSinceInit,
+            OracleCheckError::FutureDated => Error::ReflectorPriceFutureDated,
+            OracleCheckError::Divergent => Error::OracleDivergence,
+        })?;
+        verify_oracle_corroboration(
+            &env,
+            &oracle.redstone,
+            oracle.redstone_decimals_at_init,
+            now,
+            final_cents,
+        )
+        .map_err(|e| match e {
+            OracleCheckError::Unavailable => Error::RedstonePriceUnavailable,
+            OracleCheckError::Stale => Error::RedstonePriceStale,
+            OracleCheckError::DecimalsInvalid => Error::RedstoneDecimalsOutOfRange,
+            OracleCheckError::DecimalsChanged => Error::RedstoneDecimalsDriftedSinceInit,
+            OracleCheckError::FutureDated => Error::RedstonePriceFutureDated,
+            OracleCheckError::Divergent => Error::OracleDivergence,
+        })?;
 
         // Monotonicity: `last_price_at` holds the *feed's* timestamp, so a
         // replay of an older payload (still inside the freshness window)
@@ -828,7 +873,8 @@ impl PolarisPerpetual {
         m.last_price_cents = final_cents;
         m.last_price_at = feed_ts_secs;
         save_market(&env, &m);
-        env.events().publish((symbol_short!("chkpt"),), (final_cents, feed_ts_secs));
+        env.events()
+            .publish((symbol_short!("chkpt"),), (final_cents, feed_ts_secs));
         Ok(())
     }
 
@@ -865,7 +911,8 @@ impl PolarisPerpetual {
         save_market(&env, &m);
         // Sweep amounts for the same reason as `polaris-market`'s `cancel`:
         // the treasury credit isn't visible in any other event.
-        env.events().publish((symbol_short!("term"),), (m.treasury.clone(), swept_yes, swept_no));
+        env.events()
+            .publish((symbol_short!("term"),), (m.treasury.clone(), swept_yes, swept_no));
         Ok(())
     }
 
@@ -898,7 +945,8 @@ impl PolarisPerpetual {
         token::Client::new(&env, &m.collateral).transfer(&env.current_contract_address(), &user, &payout);
         m.total_supply -= payout;
         save_market(&env, &m);
-        env.events().publish((symbol_short!("redeem"), user), (payout, by, bn, m.total_supply));
+        env.events()
+            .publish((symbol_short!("redeem"), user), (payout, by, bn, m.total_supply));
         Ok(payout)
     }
 
@@ -914,7 +962,10 @@ impl PolarisPerpetual {
     }
 
     pub fn get_position(env: Env, addr: Address) -> (i128, i128) {
-        (balance_of(&env, Prediction::Yes, &addr), balance_of(&env, Prediction::No, &addr))
+        (
+            balance_of(&env, Prediction::Yes, &addr),
+            balance_of(&env, Prediction::No, &addr),
+        )
     }
 
     /// Implied YES/NO probability in bps (sums to ~10000), from AMM
