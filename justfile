@@ -13,17 +13,17 @@ rest := "-p polaris-mock-lazer -p polaris-mock-redstone -p polaris-smart-wallet 
 
 # Build every contract's release wasm, in the required order.
 build-wasm:
-    cargo build --release --target {{target}} -p {{market}}
-    cargo build --release --target {{target}} {{rest}}
+    cargo build --locked --release --target {{target}} -p {{market}}
+    cargo build --locked --release --target {{target}} {{rest}}
 
 # Build the diagnostic (release-with-logs) wasm, same ordering rule.
 build-wasm-logs:
-    cargo build --profile release-with-logs --target {{target}} -p {{market}}
-    cargo build --profile release-with-logs --target {{target}} {{rest}}
+    cargo build --locked --profile release-with-logs --target {{target}} -p {{market}}
+    cargo build --locked --profile release-with-logs --target {{target}} {{rest}}
 
 # Run the workspace test suite (builds the wasm it needs first).
 test: build-wasm
-    cargo test --workspace
+    cargo test --locked --workspace
 
 # Print sha256 hashes of the release wasm artifacts.
 hashes: build-wasm

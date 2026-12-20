@@ -103,34 +103,28 @@ with the next unused number. See `CONTRIBUTING.md`.
 
 | Code | Variant | Meaning | Returned by | Suggested user message |
 | ---: | --- | --- | --- | --- |
-| 1 | `NotInitialized` | Vault not initialized | any entrypoint before `initialize` | "Vault is not set up yet." |
+| 1 | `NotInitialized` | Vault not initialized | `deposit` | "Vault is not set up yet." |
 | 2 | `AlreadyInitialized` | `initialize` called twice | `initialize` | "Vault is already set up." |
-| 3 | `InvalidAmount` | Deposit/withdraw amount invalid | `deposit`, `withdraw` | "Enter a valid amount." |
-| 4 | `InsufficientShares` | Caller lacks vault shares | `withdraw` | "Insufficient shares." |
-| 5 | `InsufficientBalance` | Vault lacks underlying balance | `withdraw` | "Insufficient balance." |
-| 6 | `Unauthorized` | Caller is not the admin | admin-only entrypoints | "Not authorized." |
-| 7 | `Paused` | Admin paused deposits/withdrawals | `deposit`, `withdraw` | "Vault is paused." |
+| 3 | `Unauthorized` | Caller is not the admin / proposed admin | `withdraw`, `propose_admin`, `cancel_admin_proposal`, `accept_admin` | "Not authorized." |
+| 4 | `NoPendingAdmin` | No admin change is pending | `cancel_admin_proposal`, `accept_admin` | "No admin change is pending." |
+| 5 | `ProposalExpired` | Pending admin proposal has expired | `accept_admin` | "Admin proposal has expired." |
 
 ## `polaris-smart-wallet`
 
 | Code | Variant | Meaning | Returned by | Suggested user message |
 | ---: | --- | --- | --- | --- |
-| 1 | `NotInitialized` | Wallet not initialized | any entrypoint before `initialize` | "Wallet is not set up yet." |
-| 2 | `AlreadyInitialized` | `initialize` called twice | `initialize` | "Wallet is already set up." |
-| 3 | `Unauthorized` | Signer not authorized | `execute`, `add_signer`, `remove_signer` | "Not authorized." |
-| 4 | `InvalidSignature` | Signature verification failed | `execute` | "Invalid signature." |
-| 5 | `SignerNotFound` | Signer does not exist | `remove_signer` | "Signer not found." |
-| 6 | `TooManySigners` | Signer set is full | `add_signer` | "Too many signers." |
-| 7 | `InvalidThreshold` | Threshold out of range | `initialize`, `set_threshold` | "Invalid signature threshold." |
-| 8 | `ReplayDetected` | Nonce already used | `execute` | "Transaction already submitted." |
+| 1 | `NotInitialized` | Wallet not initialized | `get_public_key`, `get_origin`, `get_rp_id_hash`, `__check_auth` | "Wallet is not set up yet." |
+| 2 | `AlreadyInitialized` | `init` called twice | `init` | "Wallet is already set up." |
+| 3 | `ChallengeMismatch` | Assertion challenge does not match the signature payload | `__check_auth` | "Passkey challenge mismatch — please retry." |
+| 4 | `ClientDataJsonParseError` | `client_data_json` malformed or oversized | `__check_auth` | "Invalid passkey response." |
+| 5 | `OriginMismatch` | `client_data_json.origin` differs from the pinned origin | `__check_auth` | "Passkey was created for a different site." |
+| 6 | `TypeMismatch` | `client_data_json.type` is not `webauthn.get` | `__check_auth` | "Invalid passkey response type." |
+| 7 | `InvalidPublicKey` | Public key is not a valid uncompressed P-256 key | `init` | "Invalid passkey public key." |
 
 ## `polaris-smart-wallet-factory`
 
 | Code | Variant | Meaning | Returned by | Suggested user message |
 | ---: | --- | --- | --- | --- |
-| 1 | `NotInitialized` | Factory not initialized | any entrypoint before `initialize` | "Factory is not set up yet." |
-| 2 | `AlreadyInitialized` | `initialize` called twice | `initialize` | "Factory is already set up." |
-| 3 | `Unauthorized` | Caller is not the admin | admin-only entrypoints | "Not authorized." |
-| 4 | `InvalidSalt` | Deployment salt already used | `deploy` | "Wallet already exists for this salt." |
-| 5 | `DeployFailed` | Underlying deploy call failed | `deploy` | "Wallet deployment failed." |
-| 6 | `WalletNotFound` | No wallet registered for address | `lookup` | "Wallet not found." |
+| 1 | `AlreadyInitialized` | Retained for ABI stability; the constructor can no longer return it | `initialize` (constructor) | "Factory is already set up." |
+| 2 | `NotInitialized` | Factory not initialized | `deploy`, `get_admin` | "Factory is not set up yet." |
+| 3 | `InvalidOrigin` | Origin is not `https://…` or `http://localhost…` | `initialize` (constructor) | "Invalid wallet origin." |

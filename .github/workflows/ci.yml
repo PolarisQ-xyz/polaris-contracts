@@ -40,14 +40,14 @@ jobs:
         # Same `contractimport!` file dependency as the `test` job above —
         # the coverage run compiles and runs the same native test binaries,
         # so it needs the same pre-built wasm.
-        run: cargo build --release --target wasm32v1-none -p polaris-market
+        run: cargo build --locked --release --target wasm32v1-none -p polaris-market
       - name: Build the rest
         run: |
-          cargo build --release --target wasm32v1-none \
+          cargo build --locked --release --target wasm32v1-none \
             -p polaris-mock-lazer -p polaris-mock-redstone -p polaris-smart-wallet \
             -p polaris-smart-wallet-factory -p polaris-vault -p polaris-perpetual
       - name: Generate LCOV coverage report
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+        run: cargo llvm-cov --locked --workspace --lcov --output-path lcov.info
       - name: Print per-crate summary
         # Surfaces line coverage for the funds-critical crates in the job log
         # so a regression is visible in review without downloading the
@@ -75,14 +75,14 @@ jobs:
         # Same `contractimport!` file dependency as the test job above:
         # rustdoc still expands macros, so the sibling wasm must exist on
         # disk before `cargo doc` runs.
-        run: cargo build --release --target wasm32v1-none -p polaris-market
+        run: cargo build --locked --release --target wasm32v1-none -p polaris-market
       - name: Build the rest
         run: |
-          cargo build --release --target wasm32v1-none \
+          cargo build --locked --release --target wasm32v1-none \
             -p polaris-mock-lazer -p polaris-mock-redstone -p polaris-smart-wallet \
             -p polaris-smart-wallet-factory -p polaris-vault -p polaris-perpetual
       - name: cargo doc (deny warnings)
-        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 
   wasm-build:
     name: release WASM builds
