@@ -98,6 +98,7 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 35 | `StaleCheckpoint` | Checkpoint payload older than the last one | `record_price_checkpoint` | "Price checkpoint is older than the latest one." |
 | 36 | `ReflectorPriceFutureDated` | Reflector price timestamped ahead of ledger time | `record_price_checkpoint` | "Secondary oracle price timestamp is invalid." |
 | 37 | `RedstonePriceFutureDated` | RedStone price timestamped ahead of ledger time | `record_price_checkpoint` | "Third oracle price timestamp is invalid." |
+| 38 | `NoPendingAdmin` | `accept_admin` with no pending proposal | `accept_admin` | "No admin change is pending." |
 
 ## `polaris-vault`
 

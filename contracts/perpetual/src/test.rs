@@ -521,6 +521,59 @@ fn get_fee_returns_typed_error_after_terminate_and_full_redemption() {
     assert_solvent(&h);
 }
 
+// ---------- two-step admin rotation (#245) ----------
+
+#[test]
+fn admin_rotation_moves_terminate_rights_to_the_accepted_admin() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+
+    assert_eq!(client.get_pending_admin(), None);
+    client.propose_admin(&h.admin, &new_admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+
+    client.accept_admin(&new_admin);
+    assert_eq!(client.get_pending_admin(), None);
+    assert_eq!(client.get_market().admin, new_admin);
+
+    // The old admin no longer has terminate rights.
+    assert_eq!(client.try_terminate(&h.admin), Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.get_market().status, PerpetualStatus::Open);
+
+    // The new admin does.
+    client.terminate(&new_admin);
+    assert_eq!(client.get_market().status, PerpetualStatus::Terminated);
+    assert_solvent(&h);
+}
+
+#[test]
+fn only_the_proposed_address_can_accept_admin() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+    let stranger = Address::generate(&h.env);
+
+    assert_eq!(client.try_accept_admin(&new_admin), Err(Ok(Error::NoPendingAdmin)));
+
+    client.propose_admin(&h.admin, &new_admin);
+    assert_eq!(client.try_accept_admin(&stranger), Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.try_accept_admin(&h.admin), Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.get_market().admin, h.admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin));
+}
+
+#[test]
+fn propose_admin_rejects_a_non_admin_caller() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let stranger = Address::generate(&h.env);
+    let new_admin = Address::generate(&h.env);
+
+    assert_eq!(client.try_propose_admin(&stranger, &new_admin), Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.get_pending_admin(), None);
+}
+
 // ---------- unambiguous error names (#59) ----------
 
 /// Same names-only rename as `polaris-market` (#58): every wire code stays
