@@ -134,8 +134,24 @@ A malicious or colluding oracle can report arbitrary prices, which flows into
 | Provider | Used by | Worst case if malicious/compromised | Mitigations | Accepted risks |
 | --- | --- | --- | --- | --- |
 | Pyth / Lazer | `market`, `perpetual` | Arbitrary prices → incorrect settlement and payouts | Timestamp windows and tolerance bounds; admin-selected `lazer_contract` | Operator honesty assumed; admin must select a legitimate contract |
-| Reflector | `market` (`settle_via_reflector`) | Arbitrary prices → incorrect settlement | Same bounds as above | Operator honesty assumed |
+| Reflector | `market` (`settle_via_reflector`) | Arbitrary prices → incorrect settlement. **If the market has no RedStone leg, Reflector alone decides settlement** (see below) | Same bounds as above; RedStone corroboration when `redstone` is `Some` | Operator honesty assumed; no collusion check at all when `redstone` is `None` |
 | RedStone | `market`, `perpetual` | Arbitrary prices → incorrect settlement | Same bounds as above | Operator honesty assumed |
+
+### Single-oracle settlement (no RedStone leg)
+
+Markets without a RedStone leg: Reflector alone decides settlement via
+`settle_via_reflector`. No second operator is consulted, so no collusion is
+needed: a dishonest or compromised Reflector is sufficient to set the outcome.
+
+Preconditions for this case:
+
+- `redstone` was `None` in `initialize`. This is the testnet configuration,
+  and nothing in the contract forces a RedStone leg on mainnet.
+- Anyone can call `settle_via_reflector` once the market is settlement-ready,
+  so the outcome is not gated on an operator or admin action.
+- Reflector's own freshness, timestamp-window, and decimals-pin checks still
+  apply, but they bound *when* and *how* a price is accepted, not *whether* the
+  price is honest.
 
 ## Accepted risks summary
 
@@ -145,6 +161,11 @@ A malicious or colluding oracle can report arbitrary prices, which flows into
 - Factory admin is trusted only during initialization.
 - Pyth/Lazer, Reflector, and RedStone operators are trusted to be honest and
   not to collude.
+- Markets initialized without a `redstone` leg (testnet, and any mainnet market
+  deployed the same way) are settled by Reflector alone via
+  `settle_via_reflector`. This needs no collusion, only a dishonest or
+  compromised Reflector. Accepted until `redstone` is required on mainnet; see
+  "Single-oracle settlement" under Oracle providers.
 - Timestamp-window and tolerance-bound gaps found during audit are tracked as
   follow-up issues.
 
