@@ -1113,8 +1113,17 @@ stellar contract invoke --id <CONTRACT_ID> --source deployer --network testnet -
 # Reflector's *testnet* oracle, and no RedStone contract exists on testnet.
 ```
 
-**Mainnet.** Every `<…>` must be looked up for mainnet. None of the
-testnet values above carry over:
+**Mainnet.** SDF runs no public mainnet RPC, and the Stellar CLI's built-in
+`mainnet` network has no usable RPC URL, so `--network mainnet` fails until
+you point it at a provider: set `STELLAR_RPC_URL`,
+`STELLAR_NETWORK_PASSPHRASE` and, for a keyed provider,
+`STELLAR_RPC_HEADERS`. Which provider and plan to use, and the cost and
+rate-limit plan behind that choice, are in
+[`docs/mainnet-rpc.md`](./docs/mainnet-rpc.md). `scripts/deploy.sh`
+checks that the endpoint really serves mainnet before it uploads anything.
+
+Every `<…>` must be looked up for mainnet. None of the testnet values
+above carry over:
 
 ```sh
 stellar contract deploy --wasm target/wasm32v1-none/release/polaris_market.wasm \
