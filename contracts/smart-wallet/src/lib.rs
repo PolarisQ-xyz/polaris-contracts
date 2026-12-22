@@ -172,6 +172,7 @@ pub enum Error {
     OriginMismatch = 5,
     TypeMismatch = 6,
     InvalidPublicKey = 7,
+    CrossOriginNotAllowed = 8,
 }
 
 #[contract]
@@ -266,6 +267,8 @@ struct ClientDataJson<'a> {
     type_: &'a str,
     challenge: &'a str,
     origin: &'a str,
+    #[serde(rename = "crossOrigin", default)]
+    cross_origin: bool,
 }
 
 #[contractimpl]
