@@ -476,7 +476,7 @@ impl PolarisPerpetual {
             }
             // Fail closed at init, not at first checkpoint: an oracle with
             // no price for the configured asset can never be used.
-            if reflector_client.lastprice(oracle.reflector.asset.clone()).is_none() {
+            if reflector_client.lastprice(&oracle.reflector.asset).is_none() {
                 return Err(Error::ReflectorPriceUnavailable);
             }
 
@@ -493,7 +493,7 @@ impl PolarisPerpetual {
             if !(2..=30).contains(&redstone_decimals_at_init) {
                 return Err(Error::RedstoneDecimalsOutOfRange);
             }
-            if redstone_client.lastprice(oracle.redstone.asset.clone()).is_none() {
+            if redstone_client.lastprice(&oracle.redstone.asset).is_none() {
                 return Err(Error::RedstonePriceUnavailable);
             }
 
@@ -756,6 +756,7 @@ impl PolarisPerpetual {
         }
         debit(&env, prediction, &from, amount)?;
         credit(&env, prediction, &to, amount);
+        touch(&env);
         env.events().publish((symbol_short!("xfer"), from, to, prediction), amount);
         Ok(())
     }
@@ -945,3 +946,6 @@ impl PolarisPerpetual {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod proptest;

@@ -24,7 +24,7 @@
 //!
 //! ```text
 //! offset  size  field
-//! 0       4     magic                 u32 = 2_479_346_549 (0x93B2_0A75)
+//! 0       4     magic                 u32 = 2_479_346_549 (0x93C7_D375)
 //! 4       8     timestamp             u64, microseconds since Unix epoch
 //! 12      1     channel               u8  (3 = FixedRate200ms)
 //! 13      1     num_feeds             u8  (1 for a single-feed payload)
@@ -55,49 +55,63 @@
 //! `ts = 1_700_000_000_000_000` µs (2023-11-14T22:13:20Z):
 //!
 //! ```text
-//! 75 0a b2 93                          magic 2_479_346_549, LE
-//! 00 80 8d 5b 41 06 00 00              ts 1_700_000_000_000_000, LE
+//! 75 d3 c7 93                          magic 2_479_346_549, LE
+//! 00 40 1e 18 24 0a 06 00              ts 1_700_000_000_000_000, LE
 //! 03                                   channel = FixedRate200ms
 //! 01                                   num_feeds = 1
 //! 64 00 00 00                          feed_id = 100, LE
 //! 03                                   num_properties = 3
 //! 00                                   property: price
-//! 00 94 95 49 00 00 00 00              price = 1234_500_000, LE
+//! a0 f9 94 49 00 00 00 00              price = 1234_500_000, LE
 //! 04                                   property: exponent
 //! f8 ff                                exponent = -8, LE (two's complement)
 //! 0c                                   property: feed_update_timestamp
 //! 01                                   exists = true
-//! 00 80 8d 5b 41 06 00 00              feed_update_timestamp, LE
+//! 00 40 1e 18 24 0a 06 00              feed_update_timestamp, LE
 //! ```
 //!
 //! As one hex string:
 //!
 //! ```text
-//! 750ab29300808d5b410600000301640000000300009495490000000004f8ff0c0100808d5b41060000
+//! 75d3c79300401e18240a06000301640000000300a0f994490000000004f8ff0c0100401e18240a0600
 //! ```
 //!
-//! `test::worked_example_decodes` asserts this exact string parses back to
-//! the values above, so the doc and the parser can't drift apart silently.
+//! `test::worked_example_decodes` feeds this exact string through
+//! `verify_update` and then `pyth_lazer_stellar_sdk::parse_payload` — the
+//! parser the consuming contracts use — and asserts the values above, so an
+//! SDK wire-format change fails that test.
+//!
+//! # Accepted networks
+//!
+//! `verify_update` panics unless the ledger's network ID is the SHA-256 of
+//! exactly this passphrase:
+//!
+//! - `Test SDF Network ; September 2015` (testnet)
+//!
+//! Everything else is refused, including mainnet, futurenet
+//! (`Test SDF Future Network ; October 2022`) and standalone/local
+//! (`Standalone Network ; February 2017`), matching `scripts/deploy.sh`,
+//! which only deploys mocks to testnet. Unit tests must set the testnet
+//! network ID on the test ledger.
 
 use soroban_sdk::{contract, contractimpl, Bytes, Env};
 
-/// SHA-256 of the Stellar *testnet* network passphrase
-/// (`Test SDF Network ; September 2015`) — the value `Env::ledger().network_id()`
-/// returns on testnet. Futurenet and local/sandbox networks share this same
-/// passphrase, so this one hash covers all three.
-const TESTNET_NETWORK_ID: [u8; 32] = [
-    0xce, 0xe0, 0x30, 0x2d, 0x59, 0x84, 0x4d, 0x32, 0xbd, 0x8d, 0x8b, 0x9c, 0x6a, 0x9b, 0x9b, 0x9c, 0x6a,
-    0x9b, 0x9b, 0x9c, 0x6a, 0x9b, 0x9b, 0x9c, 0x6a, 0x9b, 0x9b, 0x9c, 0x6a, 0x9b, 0x9b, 0x9c, 0x6a,
+/// SHA-256 of the Stellar testnet passphrase
+/// `Test SDF Network ; September 2015` — the only network this mock runs on.
+/// Futurenet and standalone use different passphrases and are deliberately
+/// not accepted (see the module doc).
+pub const TESTNET_NETWORK_ID: [u8; 32] = [
+    0xce, 0xe0, 0x30, 0x2d, 0x59, 0x84, 0x4d, 0x32, 0xbd, 0xca, 0x91, 0x5c, 0x82, 0x03, 0xdd, 0x44, 0xb3, 0x3f, 0xbb,
+    0x7e, 0xdc, 0x19, 0x05, 0x1e, 0xa3, 0x7a, 0xbe, 0xdf, 0x28, 0xec, 0xd4, 0x72,
 ];
 
 /// Panics unless the ledger's network ID is the testnet passphrase hash.
 /// See #80 — this is the on-chain half of "never deploy to mainnet".
 fn require_testnet(env: &Env) {
-    let network_id = env.ledger().network_id();
-    assert!(network_id.len() == 32, "mock-lazer: unexpected network ID length");
-    let mut buf = [0u8; 32];
-    network_id.copy_into_slice(&mut buf);
-    assert!(buf == TESTNET_NETWORK_ID, "mock-lazer: refusing to run outside testnet");
+    assert!(
+        env.ledger().network_id().to_array() == TESTNET_NETWORK_ID,
+        "mock-lazer: refusing to run outside testnet"
+    );
 }
 
 /// Same bump window used across this workspace — see #11. This contract
@@ -115,6 +129,7 @@ pub struct MockLazer;
 #[contractimpl]
 impl MockLazer {
     pub fn verify_update(env: Env, data: Bytes) -> Bytes {
+        require_testnet(&env);
         env.storage().instance().extend_ttl(BUMP_THRESHOLD, BUMP_TO);
         data
     }
@@ -125,51 +140,71 @@ mod test {
     extern crate std;
 
     use super::*;
-    use soroban_sdk::Env;
+    use pyth_lazer_stellar_sdk::{parse_payload, Channel};
+    use soroban_sdk::testutils::Ledger as _;
 
-    #[test]
-    fn echoes_payload_unchanged() {
+    fn setup(passphrase: &str) -> (Env, MockLazerClient<'static>) {
         let env = Env::default();
+        let network_id = env.crypto().sha256(&Bytes::from_slice(&env, passphrase.as_bytes()));
+        env.ledger().set_network_id(network_id.to_array());
         let id = env.register(MockLazer, ());
         let client = MockLazerClient::new(&env, &id);
+        (env, client)
+    }
+
+    const TESTNET: &str = "Test SDF Network ; September 2015";
+
+    #[test]
+    fn echoes_payload_unchanged_on_testnet() {
+        let (env, client) = setup(TESTNET);
+        assert_eq!(env.ledger().network_id().to_array(), TESTNET_NETWORK_ID);
         let data = Bytes::from_slice(&env, &[1, 2, 3, 4, 5]);
         assert_eq!(client.verify_update(&data), data);
     }
 
-    /// The hex string from the module doc's worked example, decoded by hand
-    /// with the documented layout — proves the doc matches the bytes.
+    #[test]
+    #[should_panic(expected = "refusing to run outside testnet")]
+    fn refuses_mainnet() {
+        let (env, client) = setup("Public Global Stellar Network ; September 2015");
+        client.verify_update(&Bytes::new(&env));
+    }
+
+    #[test]
+    #[should_panic(expected = "refusing to run outside testnet")]
+    fn refuses_futurenet() {
+        let (env, client) = setup("Test SDF Future Network ; October 2022");
+        client.verify_update(&Bytes::new(&env));
+    }
+
+    #[test]
+    #[should_panic(expected = "refusing to run outside testnet")]
+    fn refuses_standalone() {
+        let (env, client) = setup("Standalone Network ; February 2017");
+        client.verify_update(&Bytes::new(&env));
+    }
+
+    /// The hex string from the module doc's worked example, decoded with the
+    /// SDK's own parser — fails if the SDK's wire format changes.
     #[test]
     fn worked_example_decodes() {
-        let env = Env::default();
-        let id = env.register(MockLazer, ());
-        let client = MockLazerClient::new(&env, &id);
+        let (env, client) = setup(TESTNET);
 
-        let hex = "750ab29300808d5b410600000301640000000300009495490000000004f8ff0c0100808d5b41060000";
+        let hex = "75d3c79300401e18240a06000301640000000300a0f994490000000004f8ff0c0100401e18240a0600";
         let mut raw = [0u8; 41];
+        assert_eq!(hex.len(), raw.len() * 2);
         for (i, byte) in raw.iter_mut().enumerate() {
             *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
         }
         let echoed = client.verify_update(&Bytes::from_slice(&env, &raw));
-        assert_eq!(echoed.len(), 41);
+        let update = parse_payload(&echoed).expect("SDK must parse the documented payload");
 
-        let mut buf = [0u8; 8];
-        let at = |off: usize, len: usize| -> u64 {
-            buf = [0u8; 8];
-            buf[..len].copy_from_slice(&raw[off..off + len]);
-            u64::from_le_bytes(buf)
-        };
-        assert_eq!(at(0, 4) as u32, 2_479_346_549); // magic
-        assert_eq!(at(4, 8), 1_700_000_000_000_000); // timestamp (µs)
-        assert_eq!(raw[12], 3); // channel
-        assert_eq!(raw[13], 1); // num_feeds
-        assert_eq!(at(14, 4) as u32, 100); // feed_id
-        assert_eq!(raw[18], 3); // num_properties
-        assert_eq!(raw[19], 0); // property: price
-        assert_eq!(at(20, 8) as i64, 1_234_500_000); // price
-        assert_eq!(raw[28], 4); // property: exponent
-        assert_eq!(at(29, 2) as i16, -8); // exponent
-        assert_eq!(raw[31], 12); // property: feed_update_timestamp
-        assert_eq!(raw[32], 1); // exists
-        assert_eq!(at(33, 8), 1_700_000_000_000_000); // feed_update_timestamp (µs)
+        assert_eq!(update.timestamp, 1_700_000_000_000_000);
+        assert!(matches!(update.channel, Channel::FixedRate200ms));
+        assert_eq!(update.feeds.len(), 1);
+        let feed = &update.feeds[0];
+        assert_eq!(feed.feed_id, 100);
+        assert_eq!(feed.price, Some(1_234_500_000));
+        assert_eq!(feed.exponent, Some(-8));
+        assert_eq!(feed.feed_update_timestamp, Some(1_700_000_000_000_000));
     }
 }

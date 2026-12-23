@@ -737,6 +737,65 @@ fn pause_requires_admin_auth() {
     assert_eq!(auths[0].0, h.admin);
 }
 
+#[test]
+fn set_fee_curve_rejects_any_increase_and_leaves_the_curve_untouched() {
+    let h = setup(1_000_000, 10_000); // base=100, min=20
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+
+    // Lowering both bounds is allowed, and requires the admin's auth.
+    client.set_fee_curve(&80, &10);
+    let auths = h.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, h.admin);
+    let m = client.get_market();
+    assert_eq!((m.base_fee_bps, m.min_fee_bps), (80, 10));
+    assert_eq!(client.get_fee(), 80); // fresh market: fee == base
+
+    // Raising either bound is rejected and leaves the curve where it was.
+    assert_eq!(client.try_set_fee_curve(&90, &10), Err(Ok(Error::FeeIncreaseNotAllowed)));
+    assert_eq!(client.try_set_fee_curve(&80, &15), Err(Ok(Error::FeeIncreaseNotAllowed)));
+    // An inverted curve is InvalidFeeBps, checked before the increase rule.
+    assert_eq!(client.try_set_fee_curve(&50, &60), Err(Ok(Error::InvalidFeeBps)));
+    let m = client.get_market();
+    assert_eq!((m.base_fee_bps, m.min_fee_bps), (80, 10));
+    assert_eq!(client.get_fee(), 80);
+
+    // Not `Open` any more: refused, no curve left to adjust.
+    h.env.ledger().set_timestamp(h.expiry + h.grace + 1);
+    client.cancel();
+    assert_eq!(
+        client.try_set_fee_curve(&40, &5),
+        Err(Ok(Error::MarketSettledOrCancelled))
+    );
+}
+
+/// Brute-forces the monotonicity argument in `set_fee_curve`'s doc comment
+/// against the shared curve math: for every decrease-only change over a grid
+/// of curves, the new fee never exceeds the old one at any `total_supply`.
+/// `initial_liquidity` is odd so the floor division is actually exercised.
+#[test]
+fn a_decrease_only_change_never_charges_more_at_any_total_supply() {
+    let initial_liquidity: i128 = 997;
+    let bounds = [0u32, 1, 20, 100, 1000];
+    let curves: std::vec::Vec<(u32, u32)> = bounds
+        .iter()
+        .flat_map(|&base| bounds.iter().filter(move |&&min| min <= base).map(move |&min| (base, min)))
+        .collect();
+
+    for &(old_base, old_min) in &curves {
+        for &(new_base, new_min) in curves.iter().filter(|(b, m)| *b <= old_base && *m <= old_min) {
+            for total_supply in initial_liquidity..=initial_liquidity * 20 {
+                let old = polaris_ctf_math::effective_fee_bps(old_base, old_min, initial_liquidity, total_supply);
+                let new = polaris_ctf_math::effective_fee_bps(new_base, new_min, initial_liquidity, total_supply);
+                assert!(
+                    new <= old,
+                    "({old_base},{old_min}) -> ({new_base},{new_min}) charged {new} > {old} at total_supply {total_supply}"
+                );
+            }
+        }
+    }
+}
+
 /// Issue #107: `mock_all_auths()` auto-approves every address, so a
 /// `require_auth()` on the *wrong* address (e.g. `treasury` instead of
 /// `user`) would still pass every other test in this file. These assert the
@@ -983,6 +1042,73 @@ fn buy_after_expiry_rejected() {
     assert_eq!(res, Err(Ok(Error::MarketExpiredAwaitingSettlement)));
 }
 
+// ---------- preview_buy / preview_sell ----------
+
+#[test]
+fn preview_buy_matches_buy_and_changes_no_state() {
+    let h = setup(1_000_000, 10_000);
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 5_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+
+    let before = client.get_market();
+    let preview = client.preview_buy(&Prediction::Yes, &1_000);
+    assert_eq!(client.get_market(), before);
+    assert_eq!(client.get_position(&user), (0, 0));
+
+    let returned = client.buy(&user, &Prediction::Yes, &1_000, &0);
+    assert_eq!(preview, returned);
+    assert_solvent(&h);
+}
+
+#[test]
+fn preview_sell_matches_sell_and_changes_no_state() {
+    let h = setup(1_000_000, 10_000);
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 5_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+
+    let shares = client.buy(&user, &Prediction::Yes, &1_000, &0);
+    let before = client.get_market();
+    let preview = client.preview_sell(&Prediction::Yes, &shares);
+    assert_eq!(client.get_market(), before);
+    assert_eq!(client.get_position(&user), (shares, 0));
+
+    let returned = client.sell(&user, &Prediction::Yes, &shares, &0);
+    assert_eq!(preview, returned);
+    assert_solvent(&h);
+}
+
+#[test]
+fn preview_rejects_what_buy_and_sell_reject() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+
+    assert_eq!(client.try_preview_buy(&Prediction::Yes, &0), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(client.try_preview_sell(&Prediction::Yes, &0), Err(Ok(Error::InvalidAmount)));
+
+    let collateral = collateral_for_amount_out(&h, 10_000, 10_000, 5_000);
+    assert_eq!(
+        client.try_preview_buy(&Prediction::Yes, &collateral),
+        Err(Ok(Error::PoolDepthExceeded))
+    );
+
+    client.pause();
+    assert_eq!(client.try_preview_buy(&Prediction::Yes, &1_000), Err(Ok(Error::Paused)));
+    assert_eq!(client.try_preview_sell(&Prediction::Yes, &1_000), Err(Ok(Error::Paused)));
+    client.unpause();
+
+    h.env.ledger().set_timestamp(h.expiry);
+    assert_eq!(
+        client.try_preview_buy(&Prediction::Yes, &1_000),
+        Err(Ok(Error::MarketExpiredAwaitingSettlement))
+    );
+    assert_eq!(
+        client.try_preview_sell(&Prediction::Yes, &1_000),
+        Err(Ok(Error::MarketExpiredAwaitingSettlement))
+    );
+}
+
 // ---------- transfer ----------
 
 #[test]
@@ -1036,6 +1162,25 @@ fn transfer_to_self_is_a_noop() {
     client.transfer(&alice, &alice, &Prediction::Yes, &400);
     assert_eq!(client.get_position(&alice), (1_000, 1_000));
     assert_solvent(&h);
+}
+
+#[test]
+fn transfer_bumps_the_instance_ttl() {
+    let h = setup(1_000_000, 10_000);
+    let alice = Address::generate(&h.env);
+    let bob = Address::generate(&h.env);
+    fund(&h, &alice, 5_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+
+    client.split(&alice, &1_000);
+    // Age the instance until its TTL is below the bump threshold, so a
+    // transfer that failed to bump it would leave it below the threshold.
+    let start = h.env.ledger().sequence();
+    h.env.ledger().set_sequence_number(start + BUMP_TO - 1_000);
+    client.transfer(&alice, &bob, &Prediction::Yes, &400);
+
+    let ttl = h.env.storage().instance().get_ttl();
+    assert!(ttl >= BUMP_THRESHOLD, "transfer must bump the instance TTL, got {ttl}");
 }
 
 // ---------- settle ----------
@@ -1095,9 +1240,15 @@ fn settle_no_wins_below_strike_and_yes_side_gets_nothing() {
     let m = client.get_market();
     assert_eq!(m.status, MarketStatus::ResolvedNo);
 
-    let res = client.try_redeem(&user);
-    assert_eq!(res, Err(Ok(Error::NothingToRedeem)));
+    // Losing-only holder: one call clears the YES balance and pays nothing.
+    let before = token::Client::new(&h.env, &h.token_id).balance(&user);
+    assert_eq!(client.redeem(&user), 0);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&user), before);
+    assert_eq!(client.get_position(&user), (0, 0));
     let _ = shares;
+    assert_solvent(&h);
+    // A holder with no shares at all still gets NothingToRedeem.
+    assert_eq!(client.try_redeem(&user), Err(Ok(Error::NothingToRedeem)));
     assert_solvent(&h);
 }
 
@@ -1328,12 +1479,21 @@ fn settle_emits_status_and_final_price() {
     let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.expiry * 1_000_000);
     let bytes = Bytes::from_slice(&h.env, &payload);
     set_reflector_price_cents(&h, 1_000_000);
+    let before = client.get_market();
     client.settle(&bytes);
 
     assert_last_event(
         &h,
         (symbol_short!("settle"),),
-        (MarketStatus::ResolvedYes, 1_000_000i128),
+        (
+            MarketStatus::ResolvedYes,
+            1_000_000i128,
+            SettlementSource::Lazer,
+            h.expiry,
+            before.treasury,
+            before.pool_yes,
+            before.pool_no,
+        ),
     );
 }
 
@@ -1342,8 +1502,13 @@ fn cancel_emits_event() {
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     h.env.ledger().set_timestamp(h.expiry + h.grace + 1);
+    let before = client.get_market();
     client.cancel();
-    assert_last_event(&h, (symbol_short!("cancel"),), ());
+    assert_last_event(
+        &h,
+        (symbol_short!("cancel"),),
+        (before.treasury, before.pool_yes, before.pool_no),
+    );
 }
 
 #[test]
@@ -1587,30 +1752,46 @@ fn settle_event_records_settlement_source() {
     let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.expiry * 1_000_000);
     let bytes = Bytes::from_slice(&h.env, &payload);
     set_reflector_price_cents(&h, 1_000_000);
+    let pre = client.get_market(); // pools are zeroed by settlement, so capture the sweep first
     client.settle(&bytes);
 
     let events = h.env.events().all();
     let (_, _, data) = events.last().unwrap();
-    let (status, cents, source): (MarketStatus, i128, SettlementSource) =
-        <(MarketStatus, i128, SettlementSource)>::try_from_val(&h.env, &data).unwrap();
+    let (status, cents, source, price_ts, treasury, swept_yes, swept_no) =
+        <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(
+            &h.env, &data,
+        )
+        .unwrap();
     assert_eq!(status, MarketStatus::ResolvedYes);
     assert_eq!(cents, 1_000_000);
     assert_eq!(source, SettlementSource::Lazer);
+    assert_eq!(price_ts, h.expiry); // the Lazer feed timestamp (µs → s) in the payload
+    assert_eq!(treasury, pre.treasury);
+    assert_eq!(swept_yes, pre.pool_yes);
+    assert_eq!(swept_no, pre.pool_no);
 
     // Reflector path, on a fresh market.
     let h2 = setup(1_000_000, 10_000);
     let client2 = PolarisMarketClient::new(&h2.env, &h2.market_id);
     h2.env.ledger().set_timestamp(h2.expiry);
     set_reflector_price_cents(&h2, 1_000_000);
+    let pre2 = client2.get_market();
     client2.settle_via_reflector();
 
     let events2 = h2.env.events().all();
     let (_, _, data2) = events2.last().unwrap();
-    let (status2, cents2, source2): (MarketStatus, i128, SettlementSource) =
-        <(MarketStatus, i128, SettlementSource)>::try_from_val(&h2.env, &data2).unwrap();
+    let (status2, cents2, source2, price_ts2, treasury2, swept_yes2, swept_no2) =
+        <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(
+            &h2.env, &data2,
+        )
+        .unwrap();
     assert_eq!(status2, MarketStatus::ResolvedYes);
     assert_eq!(cents2, 1_000_000);
     assert_eq!(source2, SettlementSource::Reflector);
+    assert_eq!(treasury2, pre2.treasury);
+    assert_eq!(swept_yes2, pre2.pool_yes);
+    assert_eq!(swept_no2, pre2.pool_no);
+    assert_eq!(price_ts2, h2.expiry); // the Reflector print's timestamp (mock sets it to ledger time)
     assert_ne!(source, source2);
 }
 
@@ -2815,4 +2996,89 @@ fn an_expired_open_market_and_a_settled_one_report_different_errors() {
     assert_eq!(client.try_split(&user, &100), Err(Ok(Error::MarketSettledOrCancelled)));
     assert_eq!(client.try_merge(&user, &100), Err(Ok(Error::MarketSettledOrCancelled)));
     assert_solvent(&h);
+}
+
+// ---------- admin proposal lifetime (#234, mirrors vault #153) ----------
+
+#[test]
+fn expired_admin_proposal_is_rejected() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &new_admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+
+    // Jump past the 7-day proposal window.
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 7 * DAY + 1);
+
+    let result = client.try_accept_admin(&new_admin);
+    assert_eq!(result, Err(Ok(Error::ProposalExpired)));
+    assert_eq!(client.get_admin(), h.admin);
+}
+
+#[test]
+fn admin_proposal_is_still_accepted_at_the_edge_of_the_window() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &new_admin);
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 7 * DAY);
+
+    client.accept_admin(&new_admin);
+    assert_eq!(client.get_admin(), new_admin);
+}
+
+#[test]
+fn cancelled_admin_proposal_is_rejected() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &new_admin);
+    client.cancel_admin_proposal(&h.admin);
+    assert_eq!(client.get_pending_admin(), None);
+
+    let result = client.try_accept_admin(&new_admin);
+    assert_eq!(result, Err(Ok(Error::NoPendingAdmin)));
+    assert_eq!(client.get_admin(), h.admin);
+}
+
+#[test]
+fn cancel_admin_proposal_requires_the_current_admin() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+    client.propose_admin(&h.admin, &new_admin);
+
+    let not_admin = Address::generate(&h.env);
+    let result = client.try_cancel_admin_proposal(&not_admin);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+    // Proposal survives an unauthorized cancel attempt.
+    assert_eq!(client.get_pending_admin(), Some(new_admin));
+}
+
+#[test]
+fn cancel_admin_proposal_with_nothing_pending_is_rejected() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let result = client.try_cancel_admin_proposal(&h.admin);
+    assert_eq!(result, Err(Ok(Error::NoPendingAdmin)));
+}
+
+#[test]
+fn expired_proposal_can_be_replaced_by_a_fresh_one() {
+    let h = setup(1_000_000, 10_000);
+    let client = PolarisMarketClient::new(&h.env, &h.market_id);
+    let stale = Address::generate(&h.env);
+    let fresh = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &stale);
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 7 * DAY + 1);
+    assert_eq!(client.try_accept_admin(&stale), Err(Ok(Error::ProposalExpired)));
+
+    client.propose_admin(&h.admin, &fresh);
+    client.accept_admin(&fresh);
+    assert_eq!(client.get_admin(), fresh);
 }
