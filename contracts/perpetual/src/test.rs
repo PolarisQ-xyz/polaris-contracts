@@ -52,15 +52,15 @@ const REFLECTOR_RESOLUTION_SECS: u32 = 300;
 const REFLECTOR_MAX_STALENESS_SECS: u64 = 600;
 const REFLECTOR_TOLERANCE_BPS: u32 = 150;
 
-struct Harness {
-    env: Env,
-    market_id: Address,
-    lazer_id: Address,
-    reflector_id: Address,
-    redstone_id: Address,
-    token_id: Address,
-    admin: Address,
-    treasury: Address,
+pub(super) struct Harness {
+    pub(super) env: Env,
+    pub(super) market_id: Address,
+    pub(super) lazer_id: Address,
+    pub(super) reflector_id: Address,
+    pub(super) redstone_id: Address,
+    pub(super) token_id: Address,
+    pub(super) admin: Address,
+    pub(super) treasury: Address,
 }
 
 fn default_price_oracle(env: &Env, lazer_id: &Address, reflector_id: &Address, redstone_id: &Address) -> PriceOracleConfig {
@@ -92,7 +92,7 @@ fn setup(initial_liquidity: i128, with_oracle: bool) -> Harness {
 
 /// `setup` with an explicit fee curve — for the degenerate configs
 /// (`min == base`, and `base == 0`) that `initialize` also accepts.
-fn setup_with_fees(initial_liquidity: i128, with_oracle: bool, base_fee_bps: u32, min_fee_bps: u32) -> Harness {
+pub(super) fn setup_with_fees(initial_liquidity: i128, with_oracle: bool, base_fee_bps: u32, min_fee_bps: u32) -> Harness {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_timestamp(1_000_000);
@@ -225,7 +225,7 @@ mod mock_sep40 {
     }
 }
 
-fn assert_solvent(h: &Harness) {
+pub(super) fn assert_solvent(h: &Harness) {
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
     let m = client.get_market();
     let bal = token::Client::new(&h.env, &h.token_id).balance(&h.market_id);

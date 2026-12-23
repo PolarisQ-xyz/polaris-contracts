@@ -400,3 +400,24 @@ fn deploy_always_uses_the_pinned_wasm_never_a_caller_choice() {
     assert_eq!(stored_pk, pk);
 }
 
+#[test]
+fn deployed_wallet_is_bound_to_the_origin_host_rp_id_hash() {
+    // The rpIdHash a wallet pins is sha256 of the factory origin's host
+    // (no scheme, no port), i.e. the WebAuthn rpId for that origin.
+    let env = Env::default();
+    let (factory_id, _) = setup(&env);
+    let pk = sample_pk(&env, 8);
+
+    let client = SmartWalletFactoryClient::new(&env, &factory_id);
+    let wallet_address = client.deploy(&pk);
+
+    let stored: BytesN<32> = env.invoke_contract(
+        &wallet_address,
+        &soroban_sdk::Symbol::new(&env, "get_rp_id_hash"),
+        soroban_sdk::vec![&env],
+    );
+    let expected = env
+        .crypto()
+        .sha256(&Bytes::from_slice(&env, b"polaris-frontend-iota.vercel.app"));
+    assert_eq!(stored, BytesN::from_array(&env, &expected.to_array()));
+}
