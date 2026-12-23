@@ -315,7 +315,7 @@ fn initialize_accepts_well_formed_origins() {
 
 #[test]
 fn initialize_rejects_malformed_origins() {
-    let rejected: [&[u8]; 10] = [
+    let rejected: [&[u8]; 18] = [
         b"",
         b"https://",
         b"https://polaris.xyz/",
@@ -326,6 +326,17 @@ fn initialize_rejects_malformed_origins() {
         b"ftp://polaris.xyz",
         b"polaris.xyz",
         b"https://user@polaris.xyz",
+        // A plain-HTTP origin whose host merely starts with `localhost`.
+        b"http://localhost.attacker.com",
+        b"http://localhostevil",
+        // Empty/malformed hosts and ports.
+        b"https://:",
+        b"https://a..b",
+        b"https://host:",
+        b"https://host:1:2",
+        b"https://host:99999",
+        // Browsers serialize origins in lowercase, so this can never match.
+        b"https://Polaris.xyz",
     ];
     for origin in rejected {
         let env = Env::default();
