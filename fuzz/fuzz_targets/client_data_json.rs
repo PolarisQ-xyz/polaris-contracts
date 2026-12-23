@@ -27,7 +27,7 @@ fuzz_target!(|data: &[u8]| {
     let input = &buf[..data.len()];
 
     // Primary parse with the same library the contract uses.
-    let core_result: Result<ClientDataJson, _> = from_slice(input);
+    let core_result: Result<ClientDataJson, _> = from_slice(input).map(|(v, _)| v);
 
     // Reference parse with serde_json.
     let ref_result: Result<ClientDataJson, _> = serde_json::from_slice(input);

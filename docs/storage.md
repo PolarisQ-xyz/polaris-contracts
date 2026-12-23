@@ -99,6 +99,7 @@ Storage keys are `Symbol`s (via `symbol_short!`).
 | `TOKEN`        | instance   | `Address`  | Underlying token. |
 | `TOTAL`        | instance   | `i128`     | Total shares outstanding. |
 | `BALANCE`      | persistent | `i128`     | Per-holder share balance, keyed by `(BALANCE, Address)`. Bumped on every write. |
+| `MARKETS`      | persistent | `bool`     | Markets this vault has seeded via `seed_market`, keyed by `(MARKETS, market Address)`. Value is `true`; absent means not seeded. Bumped on every write. |
 
 ## polaris-smart-wallet (`contracts/smart-wallet`)
 
@@ -127,7 +128,7 @@ restored before they can be read again:
 
 - `market`: `DataKey::Balance(Address)`
 - `perpetual`: `DataKey::Position(Address)`, `DataKey::Balance(Address)`
-- `vault`: `(BALANCE, Address)`
+- `vault`: `(BALANCE, Address)`, `(MARKETS, Address)`
 
 Instance storage is bumped together with the contract instance entry; if the
 instance is archived, restoring the instance restores all instance keys.

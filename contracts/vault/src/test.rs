@@ -2,7 +2,8 @@
 extern crate std;
 
 use super::*;
-use polaris_mock_lazer::MockLazer;
+use polaris_ctf_math::BUMP_TO;
+use polaris_mock_lazer::{MockLazer, TESTNET_NETWORK_ID};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger},
     token, Bytes, Env, IntoVal, Symbol, TryIntoVal,
@@ -130,6 +131,8 @@ struct Harness {
 fn setup() -> Harness {
     let env = Env::default();
     env.mock_all_auths();
+    // MockLazer refuses to run on any other network.
+    env.ledger().set_network_id(TESTNET_NETWORK_ID);
     env.ledger().set_timestamp(1_000_000);
 
     let admin = Address::generate(&env);
@@ -192,6 +195,28 @@ fn withdraw_beyond_balance_fails() {
     }));
     assert!(result.is_err(), "withdrawing more than the vault holds must fail, not succeed");
     assert_eq!(client.get_balance(), 1_000);
+}
+
+#[test]
+fn seed_market_records_the_market_and_moves_capital() {
+    let h = setup();
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 5_000);
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    client.deposit(&lp, &1_000);
+
+    let market = Address::generate(&h.env);
+    assert!(!client.is_market_seeded(&market));
+
+    client.seed_market(&h.admin, &market, &600);
+    assert!(client.is_market_seeded(&market));
+    assert_eq!(client.get_balance(), 400);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&market), 600);
+
+    let not_admin = Address::generate(&h.env);
+    let result = client.try_seed_market(&not_admin, &market, &100);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.get_balance(), 400);
 }
 
 #[test]
@@ -289,6 +314,26 @@ fn instance_archives_past_the_ttl_window() {
     assert_eq!(ttl, 0, "instance must archive once the TTL window lapses");
 }
 
+/// An instance with its config keys gone (never set, or archived and not
+/// restored) must answer every config-reading entrypoint with the typed
+/// `NotInitialized`, not a host trap.
+#[test]
+fn unconfigured_instance_returns_not_initialized() {
+    let h = setup();
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    let caller = Address::generate(&h.env);
+    h.env.as_contract(&h.vault_id, || {
+        h.env.storage().instance().remove(&STORAGE_KEY_ADMIN);
+        h.env.storage().instance().remove(&STORAGE_KEY_TOKEN);
+    });
+
+    assert_eq!(client.try_get_admin(), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_deposit(&caller, &100), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_withdraw(&caller, &caller, &100), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_propose_admin(&caller, &caller), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_cancel_admin_proposal(&caller), Err(Ok(Error::NotInitialized)));
+}
+
 // ---------- admin rotation (#4) ----------
 
 #[test]
@@ -301,6 +346,8 @@ fn propose_then_accept_rotates_admin() {
     assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
     assert_eq!(client.get_admin(), h.admin); // not yet in effect
 
+    // Wait out the rotation timelock before the successor can accept.
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS);
     client.accept_admin(&new_admin);
     assert_eq!(client.get_admin(), new_admin);
     assert_eq!(client.get_pending_admin(), None); // consumed
@@ -339,6 +386,31 @@ fn accept_admin_rejects_an_address_that_was_never_proposed() {
     let result = client.try_accept_admin(&impostor);
     assert_eq!(result, Err(Ok(Error::NoPendingAdmin)));
     assert_eq!(client.get_admin(), h.admin);
+}
+
+#[test]
+fn accept_admin_is_rejected_before_the_rotation_delay_elapses() {
+    let h = setup();
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    let new_admin = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &new_admin);
+
+    // Immediately, and one second before the delay ends: both rejected.
+    let result = client.try_accept_admin(&new_admin);
+    assert_eq!(result, Err(Ok(Error::AdminDelayNotElapsed)));
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS - 1);
+    let result = client.try_accept_admin(&new_admin);
+    assert_eq!(result, Err(Ok(Error::AdminDelayNotElapsed)));
+
+    // Rejection is not a consumption: the proposal survives and the admin is unchanged.
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+    assert_eq!(client.get_admin(), h.admin);
+
+    // Exactly at the boundary, acceptance goes through.
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 1);
+    client.accept_admin(&new_admin);
+    assert_eq!(client.get_admin(), new_admin);
 }
 
 // ---------- admin proposal lifetime (#153) ----------
