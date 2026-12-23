@@ -11,7 +11,7 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 /// This is the length contract between `src` and `dst`; callers must size
 /// their output buffer with it.
 pub const fn encoded_len(n: usize) -> usize {
-    (n + 2) / 3 * 4
+    n / 3 * 4 + [0, 2, 3][n % 3]
 }
 
 /// Encodes `src` as unpadded base64url into `dst`.
@@ -65,10 +65,10 @@ mod tests {
     #[test]
     fn encoded_len_matches_ceil_4_3() {
         assert_eq!(encoded_len(0), 0);
-        assert_eq!(encoded_len(1), 4);
-        assert_eq!(encoded_len(2), 4);
+        assert_eq!(encoded_len(1), 2);
+        assert_eq!(encoded_len(2), 3);
         assert_eq!(encoded_len(3), 4);
-        assert_eq!(encoded_len(31), 44);
+        assert_eq!(encoded_len(31), 42);
         assert_eq!(encoded_len(32), 43);
         assert_eq!(encoded_len(33), 44);
     }
@@ -108,12 +108,52 @@ mod tests {
     fn thirty_one_and_thirty_three_bytes() {
         let src31 = [0u8; 31];
         let out31 = encode_to_vec(&src31);
-        assert_eq!(out31.len(), 44);
-        assert_eq!(out31, b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".map(|b| if b == b'=' { b'A' } else { b }));
+        assert_eq!(out31.len(), 42);
+        assert_eq!(out31, [b'A'; 42]);
 
         let src33 = [0u8; 33];
         let out33 = encode_to_vec(&src33);
         assert_eq!(out33.len(), 44);
         assert_eq!(out33, b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    }
+
+    /// Independent unpadded base64url encoder used as the reference for
+    /// `encode`: encode with the padded alphabet, then drop the padding and map
+    /// to the URL-safe alphabet. Written separately so a shared off-by-one in
+    /// the code under test cannot hide.
+    fn reference(src: &[u8]) -> Vec<u8> {
+        const PADDED: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = Vec::new();
+        for chunk in src.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(PADDED[((n >> 18) & 0x3f) as usize]);
+            out.push(PADDED[((n >> 12) & 0x3f) as usize]);
+            if chunk.len() > 1 {
+                out.push(PADDED[((n >> 6) & 0x3f) as usize]);
+            }
+            if chunk.len() > 2 {
+                out.push(PADDED[(n & 0x3f) as usize]);
+            }
+        }
+        out.into_iter()
+            .map(|c| match c {
+                b'+' => b'-',
+                b'/' => b'_',
+                c => c,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn encoded_len_is_unpadded_for_every_length() {
+        for n in 0..=64 {
+            let src: Vec<u8> = (0..n).map(|i| (i * 37 + 11) as u8).collect();
+            let expected = reference(&src);
+            assert_eq!(encoded_len(n), expected.len(), "encoded_len({n})");
+            assert_eq!(encode_to_vec(&src), expected, "encode({n} bytes)");
+        }
     }
 }
