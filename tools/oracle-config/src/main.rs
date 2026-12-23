@@ -7,35 +7,12 @@
 //! what is validated.
 
 use polaris_oracle_config::{
-    contract_address, feed_id, max_staleness_secs, tolerance_bps, Asset, FeedConfig, Network, PriceOracleConfig,
-    Provider,
+    contract_address, feed_id, max_staleness_secs, tolerance_bps, wants_help, Asset, FeedConfig, Network,
+    PriceOracleConfig, Provider, USAGE,
 };
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
-
-const USAGE: &str = "\
-Usage:
-  polaris-oracle-config feed --network <testnet|mainnet> --provider <reflector|redstone|custom> \\
-      [--contract <C...>] [--asset <stellar:C...|other:SYMBOL>] \\
-      --max-staleness-secs <N> --tolerance-bps <N>
-  polaris-oracle-config price-oracle --network <testnet|mainnet> \\
-      --lazer-contract <C...> --feed-id <N> \\
-      [--reflector-contract <C...>] --reflector-max-staleness-secs <N> --reflector-tolerance-bps <N> \\
-      [--redstone-contract <C...>] --redstone-max-staleness-secs <N> --redstone-tolerance-bps <N>
-
-`feed` builds one OracleFeedConfig: polaris-market's --reflector or --redstone.
-`price-oracle` builds polaris-perpetual's --price_oracle (Reflector + RedStone legs).
-
---contract defaults to the provider's known deployment where there is one
-(Reflector on testnet, RedStone on mainnet). --asset is only accepted with
---provider custom: reflector and redstone always use the asset variant each
-really keys XLM under.
-
-Example:
-  stellar contract invoke --id <MARKET> --network testnet -- initialize ... \\
-    --reflector \"$(polaris-oracle-config feed --network testnet --provider reflector \\
-                    --max-staleness-secs 600 --tolerance-bps 150)\"";
 
 struct Inputs {
     flags: BTreeMap<String, String>,
@@ -164,10 +141,10 @@ fn feed_config(inputs: &mut Inputs, network: Network, provider: Provider, prefix
 }
 
 fn run(args: &[String]) -> Result<String, String> {
-    let (command, rest) = args.split_first().ok_or("missing command (feed or price-oracle)")?;
-    if command == "-h" || command == "--help" || command == "help" {
+    if wants_help(args) {
         return Ok(USAGE.to_string());
     }
+    let (command, rest) = args.split_first().ok_or("missing command (feed or price-oracle)")?;
     let mut inputs = Inputs::parse(rest)?;
     // Reject a typo'd flag before prompting for anything, not after.
     let allowed: &[&str] = match command.as_str() {

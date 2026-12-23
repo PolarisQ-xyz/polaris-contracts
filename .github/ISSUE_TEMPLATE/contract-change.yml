@@ -1,0 +1,29 @@
+name: Contract change
+about: Propose a change to contract behavior
+labels: contract-change
+body:
+  - type: textarea
+    id: affected
+    attributes:
+      label: Affected surface
+      description: Which entrypoint, storage key, or event is affected?
+      placeholder: e.g. entrypoint `deposit`, storage key `Balance`, event `Deposited`
+    validations:
+      required: true
+  - type: dropdown
+    id: funds-critical
+    attributes:
+      label: Funds-critical?
+      description: Does this change affect funds handling or balances?
+      options:
+        - "Yes"
+        - "No"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Describe the proposed change and its rationale
+    validations:
+      required: true

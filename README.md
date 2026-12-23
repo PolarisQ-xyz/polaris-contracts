@@ -426,7 +426,7 @@ protocol math. Topics are unchanged throughout. Data is a positional tuple
 | both | `buy, user, prediction` | `(collateral_in, bonus_shares, fee_bps, pool_yes, pool_no, total_supply)` — shares received = `collateral_in + bonus_shares` |
 | both | `sell, user, prediction` | `(shares_in, collateral_out, fee_bps, pool_yes, pool_no, total_supply)` |
 | both | `xfer, from, to, prediction` | `amount` (unchanged; no contract state besides the two balances) |
-| market | `settle` | `(status, final_price_cents, source, treasury, swept_yes, swept_no)` — `source` is `lazer` or `reflector` |
+| market | `settle` | `(status, final_price_cents, source, price_ts, treasury, swept_yes, swept_no)` — `source` is `lazer` or `reflector`; `price_ts` is the oracle print timestamp the market settled on |
 | market | `cancel` | `(treasury, swept_yes, swept_no)` |
 | perpetual | `term` | `(treasury, swept_yes, swept_no)` |
 | perpetual | `chkpt` | `(price_cents, timestamp)` (unchanged; already complete) |
@@ -760,6 +760,13 @@ tests: `propose_then_accept_rotates_admin`,
 `accept_admin_rejects_a_different_address_than_the_one_proposed`,
 `a_bad_proposal_is_harmless_and_can_be_overwritten`.)
 
+**Admin rotation is timelocked.** `accept_admin` is rejected until 24 hours
+after `propose_admin`, so users get a window to react (e.g. withdraw their
+funds) before the authority moves. The proposal also expires after 7 days.
+`pause`/`unpause` stay instant, since they are the emergency brake.
+([#30](https://github.com/PolarisQ-xyz/polaris-contracts/issues/30),
+tests: `accept_admin_is_rejected_before_the_rotation_delay_elapses`.)
+
 **Authority switches at `accept_admin`, not at `propose_admin`.** While a
 rotation is pending, the current admin keeps full authority —
 `withdraw`, `redeem_from_market`, and re-proposing all work exactly as
@@ -890,7 +897,12 @@ redundancy.
   against a mock in isolation. Its prices are keyed by `Asset`
   (`set_price(asset, price, ts)`), so a config pointing at the wrong asset
   gets `None` — and therefore a `*PriceUnavailable` error — rather than
-  another asset's price.
+  another asset's price. Every setter requires the auth of the admin fixed
+  at construction (`MOCK_REDSTONE_ADMIN` in `scripts/deploy.sh`, defaulting
+  to the deploying identity), which must be the account `polaris-oracle`
+  signs `set_price` with. The instance above predates this and has no
+  admin: it stays open until it is redeployed and perpetuals are configured
+  against the new address.
 
 ## The perpetual contract
 
@@ -987,20 +999,20 @@ feed ID for XLM/USD.
 ## Building & testing
 
 Build and test with [`just`](https://github.com/casey/just) — the recipes
-encode the required build order once, and CI runs the same targets:
+encode the required build steps once, and CI runs the same targets:
 
 ```sh
-just test        # build the wasm in order, then `cargo test --workspace`
+just test        # build the wasm, then `cargo test --workspace`
 just build-wasm  # release WASM only (requires `rustup target add wasm32v1-none`)
 just hashes      # sha256 of the release WASM artifacts
 just ci          # everything CI runs: test, diagnostic build, hashes
 ```
 
-The order matters: `polaris-market` is built first, on its own, because
-`polaris-vault`'s `contractimport!` reads its compiled wasm as a file at
-build time — a dependency Cargo's own graph doesn't know about (see "The
-capital-efficiency vault" above). That's why `cargo test --workspace` alone
-fails on a fresh clone; use `just test`.
+The wasm must be built before the tests: the vault and smart-wallet-factory
+tests embed sibling contracts' release wasm (market, smart-wallet,
+mock-lazer) from `target/` with `include_bytes!` — a dependency Cargo's own
+graph doesn't know about. That's why `cargo test --workspace` alone fails on
+a fresh clone; use `just test`.
 
 ### Diagnostic builds (`release-with-logs`)
 
@@ -1012,7 +1024,7 @@ the extra checks cost CPU instructions and the artifacts are not the ones
 whose hashes are recorded above.
 
 ```sh
-# diagnostic WASM for testnet debugging (same ordering rule as above)
+# diagnostic WASM for testnet debugging
 just build-wasm-logs
 # artifacts land in target/wasm32v1-none/release-with-logs/
 ```
@@ -1027,9 +1039,9 @@ CI builds this profile on every push/PR so it cannot silently break.
 | `polaris-oracle-config` | 11 |
 | `polaris-smart-wallet-factory` | 9 |
 | `polaris-vault` | 13 |
-| `polaris-mock-redstone` | 3 |
-| `polaris-mock-lazer` | 1 |
-| **Total** | **114** |
+| `polaris-mock-redstone` | 6 |
+| `polaris-mock-lazer` | 5 |
+| **Total** | **132** |
 
 Current build (regenerate after any contract change — `polaris-oracle`'s
 `MARKET_WASM_HASH`/`PERPETUAL_WASM_HASH` must track whatever hash is
