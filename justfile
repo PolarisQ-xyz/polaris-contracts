@@ -49,5 +49,10 @@ fuzz-build:
 audit:
     cargo audit
 
+# Verify deployed contracts' on-chain wasm hashes against release hashes.
+# Usage: just verify-deployment <network>
+verify-deployment network:
+    scripts/verify-deployment.sh {{network}}
+
 # Everything CI runs.
 ci: fmt-check test build-wasm-logs hashes
