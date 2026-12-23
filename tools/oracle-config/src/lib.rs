@@ -22,6 +22,35 @@
 use serde_json::{json, Value};
 use std::fmt;
 
+pub const USAGE: &str = "\
+Usage:
+  polaris-oracle-config feed --network <testnet|mainnet> --provider <reflector|redstone|custom> \\
+      [--contract <C...>] [--asset <stellar:C...|other:SYMBOL>] \\
+      --max-staleness-secs <N> --tolerance-bps <N>
+  polaris-oracle-config price-oracle --network <testnet|mainnet> \\
+      --lazer-contract <C...> --feed-id <N> \\
+      [--reflector-contract <C...>] --reflector-max-staleness-secs <N> --reflector-tolerance-bps <N> \\
+      [--redstone-contract <C...>] --redstone-max-staleness-secs <N> --redstone-tolerance-bps <N>
+
+`feed` builds one OracleFeedConfig: polaris-market's --reflector or --redstone.
+`price-oracle` builds polaris-perpetual's --price_oracle (Reflector + RedStone legs).
+
+--contract defaults to the provider's known deployment where there is one
+(Reflector on testnet, RedStone on mainnet). --asset is only accepted with
+--provider custom: reflector and redstone always use the asset variant each
+really keys XLM under.
+
+Example:
+  stellar contract invoke --id <MARKET> --network testnet -- initialize ... \\
+    --reflector \"$(polaris-oracle-config feed --network testnet --provider reflector \\
+                    --max-staleness-secs 600 --tolerance-bps 150)\"";
+
+/// Whether the command line asks for usage: `-h`/`--help` anywhere, so
+/// `<command> --help` works too, or `help` as the command.
+pub fn wants_help(args: &[String]) -> bool {
+    args.first().is_some_and(|a| a == "help") || args.iter().any(|a| a == "-h" || a == "--help")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
     Testnet,
