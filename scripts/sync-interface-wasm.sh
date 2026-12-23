@@ -3,9 +3,10 @@
 # vendors it into interface/wasm/, with a SHA256SUMS manifest — the release
 # step for polaris-interface (see interface/README.md). Run from anywhere.
 #
-# polaris-market is built on its own first, for the same reason CI does it:
-# polaris-vault's contractimport! reads market's compiled wasm as a file at
-# macro-expansion time, a dependency Cargo's own build graph can't see.
+# Build order doesn't matter here: no contract's wasm build reads another's
+# output. Only tests do, via `include_bytes!` of target/ wasm in
+# contracts/vault/src/test.rs (market) and
+# contracts/smart-wallet-factory/src/test.rs (smart-wallet, mock-lazer).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

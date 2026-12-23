@@ -176,3 +176,24 @@ fn feed_json_has_the_documented_readme_shape() {
         readme
     );
 }
+
+// ---------- command line ----------
+
+#[test]
+fn help_is_recognized_anywhere_on_the_command_line() {
+    let help = |line: &str| wants_help(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
+    for line in [
+        "help",
+        "-h",
+        "--help",
+        "feed --help",
+        "feed -h",
+        "price-oracle --help",
+        "feed --network testnet --help",
+    ] {
+        assert!(help(line), "{line}");
+    }
+    for line in ["", "feed", "feed --network testnet", "feed help"] {
+        assert!(!help(line), "{line}");
+    }
+}

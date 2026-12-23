@@ -21,9 +21,9 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 4 | `InvalidExpiry` | Expiry not in the future | `initialize` | "Invalid expiry." |
 | 5 | `InvalidGracePeriod` | Grace period out of range | `initialize` | "Invalid grace period." |
 | 6 | `InvalidFeedId` | Pyth Lazer feed id invalid | `initialize` | "Invalid price feed." |
-| 7 | `InvalidFeeBps` | Fee above `MAX_FEE_BPS` | `initialize` | "Fee is too high." |
+| 7 | `InvalidFeeBps` | Fee above `MAX_FEE_BPS` | `initialize`, `set_fee_curve` | "Fee is too high." |
 | 8 | `InvalidLiquidity` | Initial liquidity invalid | `initialize` | "Invalid initial liquidity." |
-| 9 | `MarketSettledOrCancelled` | Market is not in `Open` status | `split`, `merge`, `buy`, `sell`, `transfer`, `get_price`, `get_fee`, `get_pool_growth` | "This market is no longer open." |
+| 9 | `MarketSettledOrCancelled` | Market is not in `Open` status | `split`, `merge`, `buy`, `sell`, `transfer`, `set_fee_curve`, `get_price`, `get_fee`, `get_pool_growth` | "This market is no longer open." |
 | 10 | `MarketExpiredAwaitingSettlement` | Trading window has closed | `buy`, `sell` | "Trading has closed for this market." |
 | 11 | `InvalidAmount` | Amount is zero or otherwise invalid | `split`, `merge`, `buy`, `sell`, `transfer`, `redeem` | "Enter a valid amount." |
 | 12 | `InsufficientBalance` | Caller lacks the shares/collateral | `merge`, `sell`, `transfer`, `redeem` | "Insufficient balance." |
@@ -32,7 +32,7 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 15 | `InvalidPayload` | Malformed oracle update payload | `settle` | "Invalid price update." |
 | 16 | `FeedNotFound` | Feed id not present in update | `settle` | "Price feed not found in update." |
 | 17 | `StalePrice` | Price older than freshness window | `settle` | "Price update is stale." |
-| 18 | `FuturePrice` | Price timestamped in the future | `settle` | "Price update timestamp is invalid." |
+| 18 | `FuturePrice` | Price timestamped after `expiry` | `settle` | "Price update timestamp is invalid." |
 | 19 | `GracePeriodNotElapsed` | `cancel` before `expiry + grace` | `cancel` | "Grace period has not elapsed." |
 | 20 | `AlreadyFinalized` | Market already resolved/cancelled | `settle`, `cancel` | "Market is already finalized." |
 | 21 | `NotFinalized` | Market not yet resolved/cancelled | `redeem` | "Market is not finalized yet." |
@@ -52,10 +52,12 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 35 | `Paused` | Admin paused trading | `buy`, `sell` | "Trading is paused." |
 | 36 | `InvalidRecipient` | `transfer` target is this contract | `transfer` | "Cannot send shares to the contract." |
 | 37 | `InvalidCollateral` | Collateral token reports >18 decimals | `initialize` | "Unsupported collateral token." |
-| 38 | `NoPendingAdmin` | `accept_admin` with no pending proposal | `accept_admin` | "No admin change is pending." |
-| 39 | `Unauthorized` | Caller is not the expected admin | `propose_admin`, `accept_admin` | "Not authorized." |
+| 38 | `NoPendingAdmin` | No pending admin proposal | `accept_admin`, `cancel_admin_proposal` | "No admin change is pending." |
+| 39 | `Unauthorized` | Caller is not the expected admin | `propose_admin`, `cancel_admin_proposal`, `accept_admin` | "Not authorized." |
 | 40 | `ReflectorPriceFutureDated` | Reflector price timestamped ahead of ledger time | `settle`, `settle_via_reflector` | "Secondary oracle price timestamp is invalid." |
 | 41 | `RedstonePriceFutureDated` | RedStone price timestamped ahead of ledger time | `settle`, `settle_via_reflector` | "Third oracle price timestamp is invalid." |
+| 42 | `ProposalExpired` | Admin proposal older than its TTL (7 days) | `accept_admin` | "The admin change expired. Propose it again." |
+| 43 | `FeeIncreaseNotAllowed` | `set_fee_curve` would raise a bound | `set_fee_curve` | "Fee settings may only be lowered." |
 
 ## `polaris-perpetual`
 
@@ -108,6 +110,7 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 3 | `Unauthorized` | Caller is not the admin / proposed admin | `withdraw`, `propose_admin`, `cancel_admin_proposal`, `accept_admin` | "Not authorized." |
 | 4 | `NoPendingAdmin` | No admin change is pending | `cancel_admin_proposal`, `accept_admin` | "No admin change is pending." |
 | 5 | `ProposalExpired` | Pending admin proposal has expired | `accept_admin` | "Admin proposal has expired." |
+| 8 | `AdminDelayNotElapsed` | Admin rotation accepted before its timelock ended | `accept_admin` | "The admin change is not ready yet." |
 
 ## `polaris-smart-wallet`
 
@@ -115,11 +118,24 @@ with the next unused number. See `CONTRIBUTING.md`.
 | ---: | --- | --- | --- | --- |
 | 1 | `NotInitialized` | Wallet not initialized | `get_public_key`, `get_origin`, `get_rp_id_hash`, `__check_auth` | "Wallet is not set up yet." |
 | 2 | `AlreadyInitialized` | `init` called twice | `init` | "Wallet is already set up." |
-| 3 | `ChallengeMismatch` | Assertion challenge does not match the signature payload | `__check_auth` | "Passkey challenge mismatch — please retry." |
-| 4 | `ClientDataJsonParseError` | `client_data_json` malformed or oversized | `__check_auth` | "Invalid passkey response." |
-| 5 | `OriginMismatch` | `client_data_json.origin` differs from the pinned origin | `__check_auth` | "Passkey was created for a different site." |
-| 6 | `TypeMismatch` | `client_data_json.type` is not `webauthn.get` | `__check_auth` | "Invalid passkey response type." |
-| 7 | `InvalidPublicKey` | Public key is not a valid uncompressed P-256 key | `init` | "Invalid passkey public key." |
+| 3 | `ChallengeMismatch` | `clientDataJSON.challenge` is not `base64url(signature_payload)` | `__check_auth` | "Signature does not match this transaction." |
+| 4 | `ClientDataJsonParseError` | `clientDataJSON` malformed, over 1024 bytes, or missing/non-string `type`, `challenge`, `origin` | `__check_auth` | "Invalid signature." |
+| 5 | `OriginMismatch` | `clientDataJSON.origin` is not the pinned origin | `__check_auth` | "Signed from an unexpected site." |
+| 6 | `TypeMismatch` | `clientDataJSON.type` is not `webauthn.get` | `__check_auth` | "Invalid signature." |
+| 7 | `InvalidPublicKey` | Public key is not an uncompressed SEC1 point (`0x04` prefix) | `init` | "Invalid passkey." |
+| 8 | `NoGuardians` | No guardian set configured | `propose_recovery` | "No recovery guardians are set up." |
+| 9 | `InvalidGuardianConfig` | Guardian list empty, duplicated or threshold invalid | `set_guardians` | "Invalid guardian setup." |
+| 10 | `NotAGuardian` | Approver is not a configured guardian | `propose_recovery` | "Approver is not a guardian." |
+| 11 | `DuplicateApprover` | Same guardian approved twice | `propose_recovery` | "Duplicate approval." |
+| 12 | `InsufficientApprovals` | Guardian approvals below threshold | `propose_recovery` | "Not enough guardian approvals." |
+| 13 | `NoPendingRecovery` | No recovery is pending | `finalize_recovery` | "No recovery is pending." |
+| 14 | `RecoveryNotReady` | Recovery timelock has not elapsed | `finalize_recovery` | "Recovery is not ready yet." |
+| 15 | `RpIdMismatch` | `authenticator_data[0..32]` (rpIdHash) is not the pinned `sha256(rpId)` | `__check_auth` | "Signed for a different site." |
+| 16 | `UserNotVerified` | Assertion flags lack UP or UV | `__check_auth` | "Please verify your identity and try again." |
+| 17 | `AuthenticatorDataTooShort` | `authenticator_data` shorter than 37 bytes | `__check_auth` | "Invalid signature." |
+
+A failed secp256r1 signature check traps the host rather than returning a
+contract error, so it appears as an invocation abort, not as one of these codes.
 
 ## `polaris-smart-wallet-factory`
 
