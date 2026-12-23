@@ -890,7 +890,12 @@ redundancy.
   against a mock in isolation. Its prices are keyed by `Asset`
   (`set_price(asset, price, ts)`), so a config pointing at the wrong asset
   gets `None` — and therefore a `*PriceUnavailable` error — rather than
-  another asset's price.
+  another asset's price. Every setter requires the auth of the admin fixed
+  at construction (`MOCK_REDSTONE_ADMIN` in `scripts/deploy.sh`, defaulting
+  to the deploying identity), which must be the account `polaris-oracle`
+  signs `set_price` with. The instance above predates this and has no
+  admin: it stays open until it is redeployed and perpetuals are configured
+  against the new address.
 
 ## The perpetual contract
 
@@ -987,20 +992,20 @@ feed ID for XLM/USD.
 ## Building & testing
 
 Build and test with [`just`](https://github.com/casey/just) — the recipes
-encode the required build order once, and CI runs the same targets:
+encode the required build steps once, and CI runs the same targets:
 
 ```sh
-just test        # build the wasm in order, then `cargo test --workspace`
+just test        # build the wasm, then `cargo test --workspace`
 just build-wasm  # release WASM only (requires `rustup target add wasm32v1-none`)
 just hashes      # sha256 of the release WASM artifacts
 just ci          # everything CI runs: test, diagnostic build, hashes
 ```
 
-The order matters: `polaris-market` is built first, on its own, because
-`polaris-vault`'s `contractimport!` reads its compiled wasm as a file at
-build time — a dependency Cargo's own graph doesn't know about (see "The
-capital-efficiency vault" above). That's why `cargo test --workspace` alone
-fails on a fresh clone; use `just test`.
+The wasm must be built before the tests: the vault and smart-wallet-factory
+tests embed sibling contracts' release wasm (market, smart-wallet,
+mock-lazer) from `target/` with `include_bytes!` — a dependency Cargo's own
+graph doesn't know about. That's why `cargo test --workspace` alone fails on
+a fresh clone; use `just test`.
 
 ### Diagnostic builds (`release-with-logs`)
 
@@ -1012,7 +1017,7 @@ the extra checks cost CPU instructions and the artifacts are not the ones
 whose hashes are recorded above.
 
 ```sh
-# diagnostic WASM for testnet debugging (same ordering rule as above)
+# diagnostic WASM for testnet debugging
 just build-wasm-logs
 # artifacts land in target/wasm32v1-none/release-with-logs/
 ```
@@ -1027,9 +1032,9 @@ CI builds this profile on every push/PR so it cannot silently break.
 | `polaris-oracle-config` | 11 |
 | `polaris-smart-wallet-factory` | 9 |
 | `polaris-vault` | 13 |
-| `polaris-mock-redstone` | 3 |
-| `polaris-mock-lazer` | 1 |
-| **Total** | **114** |
+| `polaris-mock-redstone` | 6 |
+| `polaris-mock-lazer` | 5 |
+| **Total** | **132** |
 
 Current build (regenerate after any contract change — `polaris-oracle`'s
 `MARKET_WASM_HASH`/`PERPETUAL_WASM_HASH` must track whatever hash is
@@ -1224,3 +1229,9 @@ that applies to fund-safety-critical code.
 
 <!-- handsoff-issue-157 -->
 - #157: contracts/market: no aggregate read; clients need three or more RPC calls (get_market, is_paused, get_redstone_oracle, get_fee, get_price) per market
+
+<!-- handsoff-issue-295 -->
+- #295: README table of contents is missing about half the sections
+
+<!-- handsoff-issue-296 -->
+- #296: README 'CPU & memory budget' table says 'measured by the test' instead of numbers

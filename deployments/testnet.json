@@ -1,26 +1,25 @@
 {
   "network": "testnet",
-  "generated_from": "deployments/testnet.json",
   "contracts": [
     {
       "contract": "vault",
       "id": "CDAZVYBSONMRKSXILQGYWIMDHIAWNWISBOEEPU6EG7RUBJPGHP6VZZBW",
-      "wasm_hash": "0000000000000000000000000000000000000000000000000000000000000000",
-      "deployed_at": "2025-01-01T00:00:00Z",
+      "wasm_hash": "5847a7781556d7c4e727e63fe48a84d6bed9ff6c34686e6a0b09a03d3c925c3d",
+      "deployed_at": "2026-10-05T09:51:27Z",
       "superseded_by": null
     },
     {
       "contract": "factory",
       "id": "CCBVJYZWNEOQTY6KVCPZ2G6YJ7QTBPUEO6IE6YT7J2QZDQW2Q5Z43VQY",
-      "wasm_hash": "0000000000000000000000000000000000000000000000000000000000000000",
-      "deployed_at": "2025-01-01T00:00:00Z",
+      "wasm_hash": "d64cd44f402db8fb657e8256b20ef7c1b89ebb011bf5adf7e48e3ca335729710",
+      "deployed_at": "2026-11-09T06:16:12Z",
       "superseded_by": null
     },
     {
       "contract": "mock-redstone",
       "id": "CAFAVGX6VUIRPK2KDCK7QGJEOOBM2EWCIA5UJBLOR2T7HZINKVKYRYTI",
-      "wasm_hash": "0000000000000000000000000000000000000000000000000000000000000000",
-      "deployed_at": "2025-01-01T00:00:00Z",
+      "wasm_hash": "0db6ff0394999bb28e97a786c5b64891f341290aa323d8a8aec78b711eb28cdf",
+      "deployed_at": "2026-09-13T19:46:22Z",
       "superseded_by": null
     }
   ]

@@ -1,0 +1,50 @@
+name: Bug report
+about: Report a bug in the contract or tooling
+labels: bug
+body:
+  - type: input
+    id: contract
+    attributes:
+      label: Contract
+      description: Which contract is affected?
+      placeholder: e.g. escrow
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network
+      options:
+        - mainnet
+        - testnet
+        - futurenet
+        - local
+    validations:
+      required: true
+  - type: input
+    id: contract-id
+    attributes:
+      label: Contract ID
+      description: The deployed contract ID (C...)
+      placeholder: C...
+    validations:
+      required: true
+  - type: input
+    id: wasm-hash
+    attributes:
+      label: WASM hash
+      description: The wasm hash of the deployed contract
+      placeholder: 64-char hex hash
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Steps to reproduce the bug
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
