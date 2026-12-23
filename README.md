@@ -142,8 +142,10 @@ the trigger for revisiting it are recorded in
   side.
 - **`settle(payload)`** — permissionless once expiry has passed. Verifies
   the Pyth Lazer payload on-chain via `pyth-lazer-stellar-sdk`, reads the
-  configured feed, checks the price is timestamped within ±5 minutes of
-  expiry, and marks the winning side (`>=` strike → YES, inclusive).
+  configured feed, checks the price is timestamped at or before expiry and no
+  more than 5 minutes before it (a post-expiry print is rejected with
+  `FuturePrice`, so the caller can't pick a favourable print after expiry),
+  and marks the winning side (`>=` strike → YES, inclusive).
 - **`settle_via_reflector()`** — a second, payload-free settlement path for
   when no Lazer access is configured at all; see
   [A second settlement path](#a-second-settlement-path-settle_via_reflector)
@@ -426,7 +428,7 @@ protocol math. Topics are unchanged throughout. Data is a positional tuple
 | both | `buy, user, prediction` | `(collateral_in, bonus_shares, fee_bps, pool_yes, pool_no, total_supply)` — shares received = `collateral_in + bonus_shares` |
 | both | `sell, user, prediction` | `(shares_in, collateral_out, fee_bps, pool_yes, pool_no, total_supply)` |
 | both | `xfer, from, to, prediction` | `amount` (unchanged; no contract state besides the two balances) |
-| market | `settle` | `(status, final_price_cents, source, treasury, swept_yes, swept_no)` — `source` is `lazer` or `reflector` |
+| market | `settle` | `(status, final_price_cents, source, price_ts, treasury, swept_yes, swept_no)` — `source` is `lazer` or `reflector`; `price_ts` is the oracle print timestamp the market settled on |
 | market | `cancel` | `(treasury, swept_yes, swept_no)` |
 | perpetual | `term` | `(treasury, swept_yes, swept_no)` |
 | perpetual | `chkpt` | `(price_cents, timestamp)` (unchanged; already complete) |
@@ -489,7 +491,7 @@ real browser assertion.
 
 ### Factory origin format
 
-`initialize(admin, wasm_hash, origin)` pins the relying-party origin every
+`__constructor(admin, wasm_hash, origin)` pins the relying-party origin every
 wallet this factory deploys will accept signatures from, so it must be a
 bare scheme + authority: `https://host[:port]`, or `http://localhost[:port]`
 for local development. No trailing slash, no path, no query/fragment, no
@@ -576,7 +578,7 @@ Fixed by storing an `origin` at `init()` time (alongside the public key,
 same fixed-for-the-wallet's-lifetime treatment) and requiring
 `client_data_json.type == "webauthn.get"` and `.origin == stored_origin` in
 `__check_auth`. `origin` is pinned once at **factory** setup
-(`initialize(admin, wasm_hash, origin)`), not a `deploy()`-time caller
+(`__constructor(admin, wasm_hash, origin)`), not a `deploy()`-time caller
 parameter — `deploy` is deliberately unauthenticated, so a caller-chosen
 origin would let anyone front-run a victim's own deploy call and
 permanently brick their wallet with a wrong origin before they ever use
@@ -620,7 +622,7 @@ address. Nothing on-chain links the two; the mapping is the backend's job.
 | G1 | `C…` (first deployed) | wallet wasm v1 | `https://app.polaris.xyz` |
 | G2 | `C…` (redeployed) | wallet wasm v2 | `https://app.polaris.xyz` |
 
-`initialize(admin, wasm_hash, origin)` is one-time and there is no setter for
+`__constructor(admin, wasm_hash, origin)` runs once, at deploy, and there is no setter for
 either value (see the decision below), so a generation's `(wasm_hash,
 origin)` pair is immutable for that factory's whole life. Changing either
 means deploying a new factory — a new generation — not editing the old one.
@@ -700,7 +702,7 @@ means deploying a new factory — a new generation — not editing the old one.
 
 If a factory's config must change, deploy a new factory and follow the
 migration procedure above. The only admin power over a factory is the
-one-time `initialize`.
+one-time `__constructor`.
 
 ## Wallet policy: what a passkey assertion authorizes
 
@@ -759,6 +761,13 @@ did once. ([#4](https://github.com/PolarisQ-xyz/polaris-contracts/issues/4),
 tests: `propose_then_accept_rotates_admin`,
 `accept_admin_rejects_a_different_address_than_the_one_proposed`,
 `a_bad_proposal_is_harmless_and_can_be_overwritten`.)
+
+**Admin rotation is timelocked.** `accept_admin` is rejected until 24 hours
+after `propose_admin`, so users get a window to react (e.g. withdraw their
+funds) before the authority moves. The proposal also expires after 7 days.
+`pause`/`unpause` stay instant, since they are the emergency brake.
+([#30](https://github.com/PolarisQ-xyz/polaris-contracts/issues/30),
+tests: `accept_admin_is_rejected_before_the_rotation_delay_elapses`.)
 
 **Authority switches at `accept_admin`, not at `propose_admin`.** While a
 rotation is pending, the current admin keeps full authority —
@@ -851,12 +860,20 @@ falling through to the permissionless `cancel` liveness backstop if
 Reflector itself is also unavailable/stale/divergent, or the market was
 deployed from a wasm older than this function's existence.
 
+**Which print is read**: the market asks Reflector for SEP-40
+`price(asset, timestamp)` at the last resolution boundary at or before
+`expiry` (`expiry - expiry % resolution()`), not `lastprice`. Reflector keeps
+publishing after expiry, so `lastprice` would be newer than `expiry` within one
+tick and the market could never settle again. A missing print at that boundary
+rejects with `StalePrice`.
+
 **Timestamp bound**: like `settle`, the Reflector price must be timestamped
-within `PRICE_FRESHNESS_WINDOW_SECS` (300s) of `expiry` on *both* sides —
-`price.timestamp + 300 < expiry` rejects with `StalePrice`, and
-`price.timestamp > expiry + 300` rejects with `FuturePrice`. Without the
-upper bound a caller could settle on any post-expiry print during the grace
-window, so the two paths enforce the same window.
+within `PRICE_FRESHNESS_WINDOW_SECS` (300s) of `expiry` — a print older than
+that rejects with `StalePrice`. Because the boundary is never after `expiry`,
+a later print can't be chosen instead, so the upper bound holds by
+construction; `FuturePrice` remains as a defensive check. The window is judged
+against `expiry`, not `now`, so a late `settle_via_reflector` inside the grace
+period still uses the same print.
 
 ## A third oracle: RedStone
 
@@ -890,7 +907,12 @@ redundancy.
   against a mock in isolation. Its prices are keyed by `Asset`
   (`set_price(asset, price, ts)`), so a config pointing at the wrong asset
   gets `None` — and therefore a `*PriceUnavailable` error — rather than
-  another asset's price.
+  another asset's price. Every setter requires the auth of the admin fixed
+  at construction (`MOCK_REDSTONE_ADMIN` in `scripts/deploy.sh`, defaulting
+  to the deploying identity), which must be the account `polaris-oracle`
+  signs `set_price` with. The instance above predates this and has no
+  admin: it stays open until it is redeployed and perpetuals are configured
+  against the new address.
 
 ## The perpetual contract
 
@@ -912,7 +934,7 @@ That design was rejected in two stages before any code was written:
    shipped half-trusted.
 
 **What shipped instead**: no fixed expiry, and continuous exit liquidity
-via the same already-audited `buy`/`sell` mechanics as `contracts/market`
+via the same already-reviewed (not independently audited, see #16) `buy`/`sell` mechanics as `contracts/market`
 — a holder never waits for a terminal event to realize a price move, they
 just `sell()` at the current AMM-implied price, any time.
 
@@ -925,7 +947,7 @@ just `sell()` at the current AMM-implied price, any time.
 - `terminate(admin)` is the admin-gated wind-down safety valve — v1 scope,
   same convention as the vault's own "not fractional LP shares yet." A
   perpetual has no strike price, so `terminate` reuses `contracts/market`'s
-  already-audited `Cancelled`-redemption treatment: every complementary
+  already-reviewed (not independently audited, see #16) `Cancelled`-redemption treatment: every complementary
   YES+NO pair is worth 0.5 collateral each, the only per-holder formula
   guaranteed solvent regardless of trading history.
 
@@ -987,20 +1009,20 @@ feed ID for XLM/USD.
 ## Building & testing
 
 Build and test with [`just`](https://github.com/casey/just) — the recipes
-encode the required build order once, and CI runs the same targets:
+encode the required build steps once, and CI runs the same targets:
 
 ```sh
-just test        # build the wasm in order, then `cargo test --workspace`
+just test        # build the wasm, then `cargo test --workspace`
 just build-wasm  # release WASM only (requires `rustup target add wasm32v1-none`)
 just hashes      # sha256 of the release WASM artifacts
 just ci          # everything CI runs: test, diagnostic build, hashes
 ```
 
-The order matters: `polaris-market` is built first, on its own, because
-`polaris-vault`'s `contractimport!` reads its compiled wasm as a file at
-build time — a dependency Cargo's own graph doesn't know about (see "The
-capital-efficiency vault" above). That's why `cargo test --workspace` alone
-fails on a fresh clone; use `just test`.
+The wasm must be built before the tests: the vault and smart-wallet-factory
+tests embed sibling contracts' release wasm (market, smart-wallet,
+mock-lazer) from `target/` with `include_bytes!` — a dependency Cargo's own
+graph doesn't know about. That's why `cargo test --workspace` alone fails on
+a fresh clone; use `just test`.
 
 ### Diagnostic builds (`release-with-logs`)
 
@@ -1012,7 +1034,7 @@ the extra checks cost CPU instructions and the artifacts are not the ones
 whose hashes are recorded above.
 
 ```sh
-# diagnostic WASM for testnet debugging (same ordering rule as above)
+# diagnostic WASM for testnet debugging
 just build-wasm-logs
 # artifacts land in target/wasm32v1-none/release-with-logs/
 ```
@@ -1027,9 +1049,9 @@ CI builds this profile on every push/PR so it cannot silently break.
 | `polaris-oracle-config` | 11 |
 | `polaris-smart-wallet-factory` | 9 |
 | `polaris-vault` | 13 |
-| `polaris-mock-redstone` | 3 |
-| `polaris-mock-lazer` | 1 |
-| **Total** | **114** |
+| `polaris-mock-redstone` | 6 |
+| `polaris-mock-lazer` | 5 |
+| **Total** | **132** |
 
 Current build (regenerate after any contract change — `polaris-oracle`'s
 `MARKET_WASM_HASH`/`PERPETUAL_WASM_HASH` must track whatever hash is
@@ -1045,7 +1067,7 @@ actually uploaded):
 | `polaris_smart_wallet_factory.wasm` | 7,768 bytes | `c72006a7c649cacc291fba664ff6f31f3649c1f74c3756e7beccdf2877e13523` |
 | `polaris_vault.wasm` | 18,579 bytes | `c2968db2b7b53114193571d9f1dfdd7bedd837f135cb57b407e97f7e039916d6` |
 
-Built with rustc 1.95.0. These match `interface/wasm/SHA256SUMS` for the
+Built with rustc 1.95.0 (the version pinned in `rust-toolchain.toml`). These match `interface/wasm/SHA256SUMS` for the
 five contracts `polaris-interface` vendors.
 
 ## CPU & memory budget
@@ -1113,8 +1135,17 @@ stellar contract invoke --id <CONTRACT_ID> --source deployer --network testnet -
 # Reflector's *testnet* oracle, and no RedStone contract exists on testnet.
 ```
 
-**Mainnet.** Every `<…>` must be looked up for mainnet. None of the
-testnet values above carry over:
+**Mainnet.** SDF runs no public mainnet RPC, and the Stellar CLI's built-in
+`mainnet` network has no usable RPC URL, so `--network mainnet` fails until
+you point it at a provider: set `STELLAR_RPC_URL`,
+`STELLAR_NETWORK_PASSPHRASE` and, for a keyed provider,
+`STELLAR_RPC_HEADERS`. Which provider and plan to use, and the cost and
+rate-limit plan behind that choice, are in
+[`docs/mainnet-rpc.md`](./docs/mainnet-rpc.md). `scripts/deploy.sh`
+checks that the endpoint really serves mainnet before it uploads anything.
+
+Every `<…>` must be looked up for mainnet. None of the testnet values
+above carry over:
 
 ```sh
 stellar contract deploy --wasm target/wasm32v1-none/release/polaris_market.wasm \
@@ -1166,8 +1197,9 @@ What it catches before anything reaches the chain:
   `Other("XLM")`, RedStone `Stellar(<that network's native XLM SAC>)`.
 - `--contract` defaults to this repo's known deployments (Reflector on
   testnet, RedStone on mainnet).
-- `tolerance_bps` must be within `1..=10000`, `max_staleness_secs` must be
-  above zero, and `feed_id` must be non-zero.
+- `tolerance_bps` must be within `1..=1000`, `max_staleness_secs` within
+  `1..=86400` (the contracts' own limits, shared via `polaris-ctf-math`),
+  and `feed_id` must be non-zero.
 
 Its tests parse the emitted JSON with `soroban-spec-tools` (the parser the
 `stellar` CLI itself uses) against the released `initialize` signatures.
@@ -1216,11 +1248,3 @@ that applies to fund-safety-critical code.
 ## License
 
 [MIT](./LICENSE)
-
-## Handsoff notes
-
-<!-- handsoff-issue-154 -->
-- #154: README says assert_solvent() runs after every test; only about 18 of 48 market tests call it
-
-<!-- handsoff-issue-157 -->
-- #157: contracts/market: no aggregate read; clients need three or more RPC calls (get_market, is_paused, get_redstone_oracle, get_fee, get_price) per market

@@ -1,0 +1,18 @@
+# cargo-audit configuration (picked up automatically from `.cargo/audit.toml`).
+#
+# Both advisories below are reached only through soroban-sdk's `testutils`
+# feature (soroban-env-host), i.e. the host-side test toolchain. Verified with
+# `cargo tree -i crypto-bigint --target wasm32-unknown-unknown`, which returns
+# nothing: neither crate is linked into any deployed WASM. See issue #13.
+#
+# Remove these ignores once soroban-sdk moves its k256/ecdsa/elliptic-curve
+# chain past the affected crypto-bigint range, then run `cargo update`.
+[advisories]
+ignore = [
+    # crypto-bigint 0.5.5: timing variability. Test/host-only; on-chain
+    # secp256r1 verification uses the network's own host function.
+    "RUSTSEC-2026-0387",
+    # paste 1.0.15: unmaintained (maintenance notice only, no vulnerability).
+    # Transitive proc-macro dependency, no direct replacement obligation.
+    "RUSTSEC-2024-0436",
+]

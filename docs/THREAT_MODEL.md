@@ -1,4 +1,7 @@
-# Threat Model & Trust Assumptions
+# Threat model
+
+See also: [Settlement failure runbook](runbooks/settlement-failure.md) — what to do
+when a market can't settle.
 
 This document is the single source of truth for the trust assumptions of the
 contracts in this repository. It lists every actor, what they can do per

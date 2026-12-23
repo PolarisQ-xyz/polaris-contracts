@@ -87,8 +87,9 @@ Storage key enum: `DataKey` (`contracts/perpetual/src/lib.rs`).
 
 ## polaris-vault (`contracts/vault`)
 
-Storage keys are `Symbol`s (via `symbol_short!`). All are instance storage;
-there is no per-holder state.
+Storage keys are `Symbol`s (via `symbol_short!`). All are instance storage
+except `markets`, which is persistent and keyed per market; there is no
+per-holder state.
 
 | Key (Symbol) | Constant                      | Class    | Value type     | Notes / TTL |
 | ------------ | ----------------------------- | -------- | -------------- | ----------- |
@@ -97,7 +98,7 @@ there is no per-holder state.
 | `balance`    | `STORAGE_KEY_BALANCE`         | instance | `i128`         | Single vault-wide balance (not per holder); `deposit` adds, `withdraw` subtracts. |
 | `total`      | `STORAGE_KEY_TOTAL_DEPOSITED` | instance | `i128`         | Cumulative total ever deposited; only `deposit` increases it. |
 | `pending`    | `STORAGE_KEY_PENDING_ADMIN`   | instance | `PendingAdmin` | Set by `propose_admin`; removed by `accept_admin` / `cancel_admin_proposal` or on expiry. |
-| `markets`    | `STORAGE_KEY_MARKETS`         | instance | `market_id -> ()` | Declared for `seed_market` bookkeeping; not written by any entrypoint yet. |
+| `markets`    | `STORAGE_KEY_MARKETS`         | persistent | `bool`       | Keyed by `(markets, market Address)`; set to `true` by `seed_market`, read by `is_market_seeded`. TTL bumped on every write. |
 
 ## polaris-smart-wallet (`contracts/smart-wallet`)
 
@@ -127,8 +128,9 @@ restored before they can be read again:
 
 - `market`: `DataKey::Balance(Prediction, Address)`
 - `perpetual`: `DataKey::Balance(Prediction, Address)`
+- `vault`: `(markets, Address)`
 
-Vault, smart-wallet and factory use instance storage only.
+Smart-wallet and factory use instance storage only.
 
 Instance storage is bumped together with the contract instance entry; if the
 instance is archived, restoring the instance restores all instance keys.
