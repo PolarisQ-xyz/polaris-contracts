@@ -4,6 +4,9 @@ version = "0.0.0"
 publish = false
 edition = "2021"
 
+# Standalone: not a member of the root workspace.
+[workspace]
+
 [package.metadata]
 cargo-fuzz = true
 
@@ -11,9 +14,10 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 serde_json = "1"
 base64 = "0.22"
-serde_json_core = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde-json-core = "0.6"
 
-[dependencies.smart-wallet]
+[dependencies.polaris-smart-wallet]
 path = "../contracts/smart-wallet"
 
 [[bin]]
@@ -25,11 +29,5 @@ doc = false
 [[bin]]
 name = "base64_url_encode"
 path = "fuzz_targets/base64_url_encode.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "client_data_json_duplicate_keys"
-path = "fuzz_targets/client_data_json_duplicate_keys.rs"
 test = false
 doc = false

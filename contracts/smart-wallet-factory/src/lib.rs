@@ -45,8 +45,8 @@
 //! owns that address — a malicious contract designed to look like a
 //! smart-wallet while authorizing whatever the attacker wants would then
 //! be able to take anything later sent to what the whole system believes
-//! is the victim's wallet. See `bug_deploy_used_to_let_anyone_pick_the_
-//! wasm_and_hijack_a_victims_address` in `test.rs` for the reproduction.
+//! is the victim's wallet. See `deploy_always_uses_the_pinned_wasm_never_a_caller_choice`
+//! in `test.rs` for the regression test.
 //!
 //! Fixed by pinning the wasm hash once, at factory setup
 //! (`__constructor(admin, wasm_hash, origin)`, admin-authenticated, runs
@@ -75,6 +75,18 @@ fn touch(env: &Env) {
     env.storage().instance().extend_ttl(BUMP_THRESHOLD, BUMP_TO);
 }
 
+/// The public key of the initialized smart wallet at `address`, or `None`
+/// if nothing there answers `get_public_key` (empty address, or a contract
+/// that isn't an initialized wallet). Shared by `deploy` and `is_deployed`.
+fn wallet_public_key(env: &Env, address: &Address) -> Option<BytesN<65>> {
+    let existing: Result<Result<BytesN<65>, _>, _> =
+        env.try_invoke_contract(address, &Symbol::new(env, "get_public_key"), vec![env]);
+    match existing {
+        Ok(Ok(pk)) => Some(pk),
+        _ => None,
+    }
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 #[repr(u32)]
@@ -88,6 +100,8 @@ pub enum Error {
 
 /// `https://` — the only scheme a real WebAuthn relying-party origin uses.
 const HTTPS_PREFIX: &[u8] = b"https://";
+/// `http://` — allowed only for `localhost`, see `LOCALHOST_PREFIX`.
+const HTTP_PREFIX: &[u8] = b"http://";
 /// `http://localhost` — allowed for local development only.
 const LOCALHOST_PREFIX: &[u8] = b"http://localhost";
 
@@ -110,23 +124,80 @@ fn starts_with(bytes: &Bytes, prefix: &[u8]) -> bool {
 /// factory ever deploys, and `__check_auth` compares it byte-for-byte
 /// against `client_data_json.origin` — so a wrong one bricks every wallet
 /// permanently.
+/// `sha256(rpId)` for `origin`, where the WebAuthn rpId is the origin's host
+/// (scheme and port removed). `validate_origin` has already guaranteed the
+/// shape, so the scheme is either `https://` or `http://`.
+fn rp_id_hash(env: &Env, origin: &Bytes) -> BytesN<32> {
+    let scheme_len: u32 = if starts_with(origin, HTTPS_PREFIX) {
+        HTTPS_PREFIX.len() as u32
+    } else {
+        b"http://".len() as u32
+    };
+    let mut host_end = origin.len();
+    for i in scheme_len..origin.len() {
+        if origin.get(i) == Some(b':') {
+            host_end = i;
+            break;
+        }
+    }
+    let host = origin.slice(scheme_len..host_end);
+    BytesN::from_array(env, &env.crypto().sha256(&host).to_array())
+}
+
 fn validate_origin(origin: &Bytes) -> Result<(), Error> {
     let len = origin.len();
-    let host_start = if starts_with(origin, HTTPS_PREFIX) {
-        HTTPS_PREFIX.len() as u32
+    let (host_start, localhost_only) = if starts_with(origin, HTTPS_PREFIX) {
+        (HTTPS_PREFIX.len() as u32, false)
     } else if starts_with(origin, LOCALHOST_PREFIX) {
-        LOCALHOST_PREFIX.len() as u32
+        (HTTP_PREFIX.len() as u32, true)
     } else {
         return Err(Error::InvalidOrigin);
     };
-    if len <= host_start {
-        return Err(Error::InvalidOrigin);
-    }
+    // The host ends at the first `:` (the port separator), or at the end.
+    let mut host_end = len;
     for i in host_start..len {
-        let b = origin.get(i).ok_or(Error::InvalidOrigin)?;
-        let ok = b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':';
-        if !ok {
+        if origin.get(i) == Some(b':') {
+            host_end = i;
+            break;
+        }
+    }
+    if localhost_only {
+        // The prefix already fixes the host to `localhost`; anything after it
+        // (e.g. `http://localhost.attacker.com`) must be the port, not host.
+        if host_end != LOCALHOST_PREFIX.len() as u32 {
             return Err(Error::InvalidOrigin);
+        }
+    } else {
+        // Non-empty dot-separated labels of lowercase letters, digits and `-`.
+        let mut label_len = 0u32;
+        for i in host_start..host_end {
+            let b = origin.get(i).ok_or(Error::InvalidOrigin)?;
+            if b == b'.' {
+                if label_len == 0 {
+                    return Err(Error::InvalidOrigin);
+                }
+                label_len = 0;
+            } else if b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' {
+                label_len += 1;
+            } else {
+                return Err(Error::InvalidOrigin);
+            }
+        }
+        if label_len == 0 {
+            return Err(Error::InvalidOrigin);
+        }
+    }
+    // Optional port: exactly one `:` followed by 1-5 digits.
+    if host_end < len {
+        let digits = len - host_end - 1;
+        if digits == 0 || digits > 5 {
+            return Err(Error::InvalidOrigin);
+        }
+        for i in host_end + 1..len {
+            let b = origin.get(i).ok_or(Error::InvalidOrigin)?;
+            if !b.is_ascii_digit() {
+                return Err(Error::InvalidOrigin);
+            }
         }
     }
     Ok(())
@@ -151,14 +222,15 @@ impl SmartWalletFactory {
     ///
     /// `admin` is whoever controls this factory's configuration — not a
     /// role any deployed wallet answers to, just the authority to set this
-    /// once. Must run before `deploy` will do anything.
+    /// once. Runs atomically at deploy time, so `deploy` never observes an
+    /// unconfigured factory.
     ///
     /// `origin` must be a bare `https://host[:port]` (or
     /// `http://localhost[:port]` for local dev) — no trailing slash, no
     /// path. Anything else is rejected with `InvalidOrigin`, since a
     /// malformed origin would be baked into every wallet this factory ever
     /// deploys and permanently fail `__check_auth`'s origin comparison.
-    pub fn initialize(env: Env, admin: Address, wasm_hash: BytesN<32>, origin: Bytes) -> Result<(), Error> {
+    pub fn __constructor(env: Env, admin: Address, wasm_hash: BytesN<32>, origin: Bytes) -> Result<(), Error> {
         admin.require_auth();
         if env.storage().instance().has(&STORAGE_KEY_WASM_HASH) {
             return Err(Error::AlreadyInitialized);
@@ -168,6 +240,7 @@ impl SmartWalletFactory {
         env.storage().instance().set(&STORAGE_KEY_ORIGIN, &origin);
         env.storage().instance().set(&STORAGE_KEY_ADMIN, &admin);
         touch(&env);
+        Ok(())
     }
 
     /// The admin this factory was constructed with — the authority that
@@ -209,13 +282,9 @@ impl SmartWalletFactory {
             .deployer()
             .with_current_contract(salt.clone())
             .deployed_address();
-        let existing: Result<Result<BytesN<65>, _>, _> =
-            env.try_invoke_contract(&address, &symbol_short!("get_pk"), vec![&env]);
-        if let Ok(Ok(existing_pk)) = existing {
-            if existing_pk == public_key {
-                touch(&env);
-                return Ok(address);
-            }
+        if wallet_public_key(&env, &address) == Some(public_key.clone()) {
+            touch(&env);
+            return Ok(address);
         }
         let address = env
             .deployer()
@@ -224,7 +293,12 @@ impl SmartWalletFactory {
         let _: () = env.invoke_contract(
             &address,
             &symbol_short!("init"),
-            vec![&env, public_key.to_val(), origin.to_val()],
+            vec![
+                &env,
+                public_key.to_val(),
+                origin.clone().to_val(),
+                rp_id_hash(&env, &origin).to_val(),
+            ],
         );
         touch(&env);
         // On-chain index of deployed wallets: topic (deploy, wallet address),
@@ -251,7 +325,7 @@ impl SmartWalletFactory {
     pub fn is_deployed(env: Env, public_key: BytesN<65>) -> bool {
         let salt = env.crypto().sha256(&public_key.into());
         let address = env.deployer().with_current_contract(salt).deployed_address();
-        env.deployer().get_contract_instance_wasm_hash(&address).is_some()
+        wallet_public_key(&env, &address).is_some()
     }
 
     /// `resolve` plus `is_deployed` in one call: the deterministic address
