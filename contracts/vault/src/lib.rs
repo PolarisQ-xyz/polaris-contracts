@@ -23,17 +23,20 @@ const STORAGE_KEY_PENDING_ADMIN: Symbol = symbol_short!("pending");
 /// `market_id -> ()` for every market this vault has seeded via
 /// `seed_market` — the on-chain record of what capital is deployed where.
 const STORAGE_KEY_MARKETS: Symbol = symbol_short!("markets");
+/// Present (and `true`) while deposits are halted by `pause_deposits`.
+/// A missing key reads as "not paused", so existing instances need no migration.
+const STORAGE_KEY_DEPOSITS_PAUSED: Symbol = symbol_short!("deppause");
 
 /// How long a pending admin proposal stays acceptable. After this window the
 /// proposal is dead and `accept_admin` rejects it.
 const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
-const EVENT_INIT: Symbol = symbol_short!("init");
-const EVENT_DEPOSIT: Symbol = symbol_short!("deposit");
-const EVENT_WITHDRAW: Symbol = symbol_short!("withdraw");
 const EVENT_ADMIN_PROPOSED: Symbol = symbol_short!("admin_prop");
 const EVENT_ADMIN_ACCEPTED: Symbol = symbol_short!("admin_acc");
 const EVENT_ADMIN_PROPOSAL_CANCELLED: Symbol = symbol_short!("admin_canc");
+const EVENT_ADMIN_PROPOSAL_EXPIRED: Symbol = symbol_short!("admin_exp");
+const EVENT_DEPOSITS_PAUSED: Symbol = symbol_short!("dpaused");
+const EVENT_DEPOSITS_UNPAUSED: Symbol = symbol_short!("dunpaused");
 
 #[contracterror]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,8 +47,7 @@ pub enum Error {
     Unauthorized = 3,
     NoPendingAdmin = 4,
     ProposalExpired = 5,
-    InvalidAmount = 6,
-    InsufficientBalance = 7,
+    Paused = 7,
 }
 
 #[contracttype]
@@ -126,6 +128,10 @@ impl Vault {
         env.storage().instance().get(&STORAGE_KEY_TOTAL_DEPOSITED).unwrap_or(0)
     }
 
+    fn deposits_paused(env: &Env) -> bool {
+        env.storage().instance().get(&STORAGE_KEY_DEPOSITS_PAUSED).unwrap_or(false)
+    }
+
     pub fn get_pending_admin(env: Env) -> Option<Address> {
         // An expired proposal is reported as absent. It is left in storage
         // (an `Err` return would roll back any cleanup), and is overwritten
@@ -141,6 +147,9 @@ impl Vault {
         if !env.storage().instance().has(&STORAGE_KEY_ADMIN) {
             return Err(Error::NotInitialized);
         }
+        if Self::deposits_paused(&env) {
+            return Err(Error::Paused);
+        }
         from.require_auth();
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -155,10 +164,29 @@ impl Vault {
         Ok(())
     }
 
-    /// Withdrawals are capped at `get_balance()`, the deposited principal
-    /// tracked by `deposit`/`withdraw`. Tokens that reach the vault by other
-    /// means (e.g. market redemption payouts) are not credited to it, so they
-    /// cannot be withdrawn through this entrypoint.
+    /// Halts `deposit` only; `withdraw` and admin rotation keep working.
+    pub fn pause_deposits(env: Env, admin: Address) -> Result<(), Error> {
+        let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
+        if admin != stored {
+            return Err(Error::Unauthorized);
+        }
+        admin.require_auth();
+        env.storage().instance().set(&STORAGE_KEY_DEPOSITS_PAUSED, &true);
+        env.events().publish((EVENT_DEPOSITS_PAUSED,), ());
+        Ok(())
+    }
+
+    pub fn unpause_deposits(env: Env, admin: Address) -> Result<(), Error> {
+        let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
+        if admin != stored {
+            return Err(Error::Unauthorized);
+        }
+        admin.require_auth();
+        env.storage().instance().remove(&STORAGE_KEY_DEPOSITS_PAUSED);
+        env.events().publish((EVENT_DEPOSITS_UNPAUSED,), ());
+        Ok(())
+    }
+
     pub fn withdraw(env: Env, admin: Address, to: Address, amount: i128) -> Result<(), Error> {
         let stored = load_admin(&env)?;
         if admin != stored {

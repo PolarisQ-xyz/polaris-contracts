@@ -559,22 +559,33 @@ impl PolarisPerpetual {
     ///   instead of decaying).
     /// - `InvalidLiquidity` — `initial_liquidity <= 0`: an empty pool has
     ///   no constant-product price at all.
+    /// - `InvalidCollateral` — `collateral`'s live `decimals()` is above 18.
     /// - With `price_oracle` set:
     ///   - `InvalidFeedId` — `feed_id == 0`, the zero value of an unset
     ///     field rather than a real Lazer feed.
-    ///   - `InvalidReflectorConfig` / `InvalidRedstoneConfig` — that leg's
-    ///     `max_staleness_secs` is narrower than the oracle's own live
-    ///     `resolution()`, so every checkpoint would be stale.
-    ///   - `ReflectorDecimalsOutOfRange` / `RedstoneDecimalsOutOfRange` —
-    ///     that leg's live `decimals()` is outside `2..=30`. The value read
-    ///     here is pinned and re-checked on every checkpoint (see
-    ///     `ReflectorDecimalsDriftedSinceInit`/`RedstoneDecimalsDriftedSinceInit`).
+    ///   - `InvalidReflectorConfig` — the Reflector leg's `max_staleness_secs`
+    ///     is narrower than the oracle's own live `resolution()` (so every
+    ///     checkpoint would be stale) or above `MAX_STALENESS_SECS`, or its
+    ///     `tolerance_bps` is 0 or above `MAX_TOLERANCE_BPS`.
+    ///   - `ReflectorDecimalsOutOfRange` — the Reflector leg's live
+    ///     `decimals()` is outside `2..=30`. The value read here is pinned and
+    ///     re-checked on every checkpoint (see
+    ///     `ReflectorDecimalsDriftedSinceInit`).
+    ///   - `ReflectorPriceUnavailable` — the Reflector oracle has no price for
+    ///     the configured asset.
+    ///   - `InvalidRedstoneConfig` — the same staleness and tolerance checks
+    ///     as `InvalidReflectorConfig`, on the RedStone leg.
+    ///   - `RedstoneDecimalsOutOfRange` — the RedStone leg's live `decimals()`
+    ///     is outside `2..=30`, pinned and re-checked on every checkpoint (see
+    ///     `RedstoneDecimalsDriftedSinceInit`).
+    ///   - `RedstonePriceUnavailable` — the RedStone oracle has no price for
+    ///     the configured asset.
     ///
     /// Not validated here, and failing as a trap rather than a typed
     /// error: an oracle `contract` that doesn't implement SEP-40's
     /// `resolution()`/`decimals()`, and an `admin` without
-    /// `initial_liquidity` of `collateral` to transfer. `tolerance_bps`,
-    /// `lazer_contract` and `treasury` are stored as given.
+    /// `initial_liquidity` of `collateral` to transfer. `lazer_contract` and
+    /// `treasury` are stored as given.
     #[allow(clippy::too_many_arguments)]
     pub fn initialize(
         env: Env,

@@ -642,7 +642,7 @@ impl PolarisMarket {
     /// - `admin` — funds the seed liquidity; the only address that can
     ///   `pause`/`unpause`.
     /// - `collateral` — the SEP-41 token every share is backed by 1:1
-    ///   (native XLM SAC in this build — see the module doc).
+    ///   (see the module doc's "Collateral token requirements").
     /// - `strike_price` — in cents; resolves `ResolvedYes` iff the settled
     ///   price is `>= strike_price`.
     /// - `expiry` — unix seconds; `buy`/`sell` close and `settle` opens here.
@@ -681,19 +681,29 @@ impl PolarisMarket {
     ///   instead of decaying).
     /// - `InvalidLiquidity` — `initial_liquidity <= 0`: an empty pool has
     ///   no constant-product price at all.
-    /// - `InvalidReflectorConfig` / `InvalidRedstoneConfig` — that leg's
-    ///   `max_staleness_secs` is narrower than the oracle's own live
-    ///   `resolution()`, so every settle attempt would be stale.
-    /// - `ReflectorDecimalsOutOfRange` / `RedstoneDecimalsOutOfRange` — that
-    ///   leg's live `decimals()` is outside `2..=30`. The value read here
-    ///   is pinned and re-checked on every `settle` (see
-    ///   `ReflectorDecimalsDriftedSinceInit`/`RedstoneDecimalsDriftedSinceInit`).
+    /// - `InvalidCollateral` — `collateral`'s live `decimals()` is above 18.
+    /// - `InvalidReflectorConfig` — the Reflector leg's `max_staleness_secs`
+    ///   is narrower than the oracle's own live `resolution()` (so every
+    ///   settle attempt would be stale) or above `MAX_STALENESS_SECS`, or its
+    ///   `tolerance_bps` is 0 or above `MAX_TOLERANCE_BPS`.
+    /// - `ReflectorDecimalsOutOfRange` — the Reflector leg's live `decimals()`
+    ///   is outside `2..=30`. The value read here is pinned and re-checked on
+    ///   every `settle` (see `ReflectorDecimalsDriftedSinceInit`).
+    /// - `ReflectorPriceUnavailable` — the Reflector oracle has no price for
+    ///   the configured asset.
+    /// - `InvalidRedstoneConfig` — the same staleness and tolerance checks as
+    ///   `InvalidReflectorConfig`, on the RedStone leg (only when `Some`).
+    /// - `RedstoneDecimalsOutOfRange` — the RedStone leg's live `decimals()`
+    ///   is outside `2..=30`, pinned and re-checked on every `settle` (see
+    ///   `RedstoneDecimalsDriftedSinceInit`).
+    /// - `RedstonePriceUnavailable` — the RedStone oracle has no price for
+    ///   the configured asset.
     ///
     /// Not validated here, and failing as a trap rather than a typed
     /// error: an oracle `contract` that doesn't implement SEP-40's
     /// `resolution()`/`decimals()`, and an `admin` without
-    /// `initial_liquidity` of `collateral` to transfer. `tolerance_bps`,
-    /// `lazer_contract` and `treasury` are stored as given.
+    /// `initial_liquidity` of `collateral` to transfer. `lazer_contract` and
+    /// `treasury` are stored as given.
     #[allow(clippy::too_many_arguments)]
     pub fn initialize(
         env: Env,
@@ -793,11 +803,11 @@ impl PolarisMarket {
                 return Err(Error::InvalidRedstoneConfig);
             }
             let redstone_decimals_at_init = redstone_client.decimals();
-            if redstone_client.lastprice(&cfg.asset).is_none() {
-                return Err(Error::RedstonePriceUnavailable);
-            }
             if !(2..=30).contains(&redstone_decimals_at_init) {
                 return Err(Error::RedstoneDecimalsOutOfRange);
+            }
+            if redstone_client.lastprice(cfg.asset.clone()).is_none() {
+                return Err(Error::RedstonePriceUnavailable);
             }
             env.storage().instance().set(
                 &DataKey::Redstone,

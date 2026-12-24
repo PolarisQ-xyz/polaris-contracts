@@ -444,6 +444,56 @@ fn init_rejects_oracle_with_no_price_for_the_asset() {
 }
 
 #[test]
+fn init_returns_the_first_failing_oracle_check_in_documented_order() {
+    // Each leg below fails two checks at once (out-of-range `decimals()` and
+    // no price for the asset); the documented order checks decimals first.
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+    let admin = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(admin.clone());
+    let token_id = sac.address();
+    token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000_000);
+    let lazer_id = env.register(mock_lazer::MockLazer, ());
+    let reflector_id = env.register(mock_sep40::MockSep40, ());
+    let redstone_id = env.register(mock_sep40::MockSep40, ());
+    let expiry = env.ledger().timestamp() + DAY;
+    let price = 1_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2);
+    let ts = env.ledger().timestamp();
+    let reflector_config = default_reflector_config(&env, &reflector_id);
+
+    // Reflector leg: decimals 31 and no price.
+    let reflector_client = mock_sep40::MockSep40Client::new(&env, &reflector_id);
+    reflector_client.set_decimals(&31u32);
+    let c = PolarisMarketClient::new(&env, &env.register(PolarisMarket, ()));
+    assert_eq!(
+        c.try_initialize(
+            &admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32,
+            &treasury, &1000i128, &reflector_config, &None,
+        ),
+        Err(Ok(Error::ReflectorDecimalsOutOfRange)),
+        "Reflector decimals are checked before its price"
+    );
+    reflector_client.set_decimals(&REFLECTOR_DECIMALS);
+
+    // RedStone leg: Reflector is priced and valid; RedStone has decimals 31
+    // and no price.
+    reflector_client.set_price(&reflector_config.asset, &price, &ts);
+    let redstone_config = default_redstone_config(&env, &redstone_id);
+    mock_sep40::MockSep40Client::new(&env, &redstone_id).set_decimals(&31u32);
+    let c = PolarisMarketClient::new(&env, &env.register(PolarisMarket, ()));
+    assert_eq!(
+        c.try_initialize(
+            &admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32,
+            &treasury, &1000i128, &reflector_config, &Some(redstone_config),
+        ),
+        Err(Ok(Error::RedstoneDecimalsOutOfRange)),
+        "RedStone decimals are checked before its price, matching the Reflector leg"
+    );
+}
+
+#[test]
 fn init_seeds_pool_and_pulls_liquidity() {
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
