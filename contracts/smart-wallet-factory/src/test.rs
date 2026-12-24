@@ -9,12 +9,14 @@ use soroban_sdk::{testutils::Address as _, Env};
 // A factory necessarily deploys *some* real contract code, so exercising it
 // against a stub Rust struct wouldn't test the thing that actually matters
 // here (deploy_v2 + cross-contract init in one atomic call).
-const SMART_WALLET_WASM: &[u8] = include_bytes!("../../../target/wasm32v1-none/release/polaris_smart_wallet.wasm");
+const SMART_WALLET_WASM: &[u8] =
+    include_bytes!("../../../target/wasm32v1-none/release/polaris_smart_wallet.wasm");
 
 // A second, totally unrelated real contract — stands in for "whatever an
 // attacker might have tried to pass as wasm_hash back when deploy() took
 // one as a parameter" in the regression test below.
-const OTHER_WASM: &[u8] = include_bytes!("../../../target/wasm32v1-none/release/polaris_mock_lazer.wasm");
+const OTHER_WASM: &[u8] =
+    include_bytes!("../../../target/wasm32v1-none/release/polaris_mock_lazer.wasm");
 
 fn sample_pk(env: &Env, tag: u8) -> BytesN<65> {
     let mut bytes = [tag; 65];
@@ -79,7 +81,7 @@ fn is_deployed_is_false_before_deploy_and_true_after() {
 #[test]
 fn resolve_differs_for_different_keys() {
     let env = Env::default();
-    let factory_id = env.register(SmartWalletFactory, ());
+    let (factory_id, _) = setup(&env);
     let client = SmartWalletFactoryClient::new(&env, &factory_id);
 
     let addr1 = client.resolve(&sample_pk(&env, 1));
@@ -97,10 +99,7 @@ fn same_key_resolves_differently_under_two_factory_instances() {
     let env = Env::default();
     let (factory_a, _) = setup(&env);
     let (factory_b, _) = setup(&env);
-    assert_ne!(
-        factory_a, factory_b,
-        "sanity check: the two factories really are distinct"
-    );
+    assert_ne!(factory_a, factory_b, "sanity check: the two factories really are distinct");
 
     let pk = sample_pk(&env, 5);
     let client_a = SmartWalletFactoryClient::new(&env, &factory_a);
@@ -109,7 +108,8 @@ fn same_key_resolves_differently_under_two_factory_instances() {
     let addr_a = client_a.resolve(&pk);
     let addr_b = client_b.resolve(&pk);
     assert_ne!(
-        addr_a, addr_b,
+        addr_a,
+        addr_b,
         "the same key must resolve to different addresses under different factory instances",
     );
 
@@ -239,7 +239,7 @@ fn constructor_stores_the_admin() {
 }
 
 #[test]
-fn get_admin_before_initialize_rejected() {
+fn constructed_factory_is_immediately_usable() {
     let env = Env::default();
     env.mock_all_auths();
     // A factory can no longer be registered unconfigured: the constructor
@@ -255,44 +255,67 @@ fn get_admin_before_initialize_rejected() {
 }
 
 #[test]
-fn double_initialize_rejected() {
+fn constructor_cannot_be_rerun_to_repin_config() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (factory_id, wasm_hash) = setup(&env);
+    let client = SmartWalletFactoryClient::new(&env, &factory_id);
+    let original_admin = client.get_admin();
+
+    // The constructor is the only setup path and runs exactly once, at
+    // deploy time. Invoking it again on a live factory must fail and must
+    // not replace the admin.
+    use soroban_sdk::IntoVal as _;
+    let other_admin = Address::generate(&env);
+    let rerun: Result<(), _> = env.try_invoke_contract(
+        &factory_id,
+        &soroban_sdk::Symbol::new(&env, "__constructor"),
+        soroban_sdk::vec![
+            &env,
+            other_admin.into_val(&env),
+            wasm_hash.into_val(&env),
+            test_origin(&env).into_val(&env),
+        ],
+    );
+    assert!(rerun.is_err(), "constructor must not be re-runnable");
+    assert_eq!(client.get_admin(), original_admin);
+}
+
+#[test]
+fn constructor_requires_the_admins_own_authorization() {
+    // No env.mock_all_auths() here — the point is that *nothing* is
+    // pre-authorized, so the constructor must fail rather than silently
+    // succeeding for an admin whose signature was never actually provided.
+    let env = Env::default();
+    let wasm_hash = env.deployer().upload_contract_wasm(SMART_WALLET_WASM);
+    let admin = Address::generate(&env);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.register(SmartWalletFactory, (&admin, &wasm_hash, &test_origin(&env)));
+    }));
+    assert!(result.is_err(), "constructor without the admin's authorization must fail, not succeed");
+}
+
+// ---------- origin validation at construction ----------
+
+/// Registers a factory with `origin` and reports whether the constructor
+/// accepted it. `env.register` panics when the constructor returns an error,
+/// so a panic here means the origin was rejected.
+fn constructor_accepts(origin: &[u8]) -> bool {
     let env = Env::default();
     env.mock_all_auths();
     let wasm_hash = env.deployer().upload_contract_wasm(SMART_WALLET_WASM);
     let admin = Address::generate(&env);
-    let factory_id = env.register(SmartWalletFactory, (&admin, &wasm_hash, &test_origin(&env)));
-    let client = SmartWalletFactoryClient::new(&env, &factory_id);
+    let origin = Bytes::from_slice(&env, origin);
 
-    // No `initialize` entrypoint exists any more (#95) — the constructor is
-    // the only setup path, and it runs exactly once, at deploy time.
-    let result = client.try_initialize(&admin, &wasm_hash, &test_origin(&env));
-    assert!(result.is_err(), "initialize must no longer be callable");
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.register(SmartWalletFactory, (&admin, &wasm_hash, &origin));
+    }))
+    .is_ok()
 }
 
 #[test]
-fn initialize_requires_the_admins_own_authorization() {
-    // No env.mock_all_auths() here — the point is that *nothing* is
-    // pre-authorized, so initialize must fail rather than silently
-    // succeeding for an admin whose signature was never actually provided.
-    let env = Env::default();
-    let factory_id = env.register(SmartWalletFactory, ());
-    let wasm_hash = env.deployer().upload_contract_wasm(SMART_WALLET_WASM);
-    let admin = Address::generate(&env);
-    let client = SmartWalletFactoryClient::new(&env, &factory_id);
-
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.initialize(&admin, &wasm_hash, &test_origin(&env))
-    }));
-    assert!(
-        result.is_err(),
-        "initialize without the admin's authorization must fail, not succeed"
-    );
-}
-
-// ---------- origin validation at initialize() ----------
-
-#[test]
-fn initialize_accepts_well_formed_origins() {
+fn constructor_accepts_well_formed_origins() {
     let accepted: [&[u8]; 5] = [
         b"https://polaris-frontend-iota.vercel.app",
         b"https://polaris.xyz",
@@ -301,24 +324,17 @@ fn initialize_accepts_well_formed_origins() {
         b"http://localhost:8080",
     ];
     for origin in accepted {
-        let env = Env::default();
-        env.mock_all_auths();
-        let factory_id = env.register(SmartWalletFactory, ());
-        let wasm_hash = env.deployer().upload_contract_wasm(SMART_WALLET_WASM);
-        let admin = Address::generate(&env);
-        let client = SmartWalletFactoryClient::new(&env, &factory_id);
-        let origin = Bytes::from_slice(&env, origin);
-        assert_eq!(
-            client.try_initialize(&admin, &wasm_hash, &origin),
-            Ok(Ok(())),
-            "origin should be accepted"
+        assert!(
+            constructor_accepts(origin),
+            "origin should be accepted: {}",
+            std::string::String::from_utf8_lossy(origin)
         );
     }
 }
 
 #[test]
-fn initialize_rejects_malformed_origins() {
-    let rejected: [&[u8]; 10] = [
+fn constructor_rejects_malformed_origins() {
+    let rejected: [&[u8]; 18] = [
         b"",
         b"https://",
         b"https://polaris.xyz/",
@@ -329,19 +345,20 @@ fn initialize_rejects_malformed_origins() {
         b"ftp://polaris.xyz",
         b"polaris.xyz",
         b"https://user@polaris.xyz",
+        b"http://localhost.attacker.com",
+        b"http://localhostevil",
+        b"https://:",
+        b"https://a..b",
+        b"https://host:",
+        b"https://host:1:2",
+        b"https://host:123456",
+        b"https://Polaris.xyz",
     ];
     for origin in rejected {
-        let env = Env::default();
-        env.mock_all_auths();
-        let factory_id = env.register(SmartWalletFactory, ());
-        let wasm_hash = env.deployer().upload_contract_wasm(SMART_WALLET_WASM);
-        let admin = Address::generate(&env);
-        let client = SmartWalletFactoryClient::new(&env, &factory_id);
-        let origin = Bytes::from_slice(&env, origin);
-        assert_eq!(
-            client.try_initialize(&admin, &wasm_hash, &origin),
-            Err(Ok(Error::InvalidOrigin)),
-            "origin should be rejected"
+        assert!(
+            !constructor_accepts(origin),
+            "origin should be rejected: {}",
+            std::string::String::from_utf8_lossy(origin)
         );
     }
 }
@@ -379,17 +396,40 @@ fn deploy_always_uses_the_pinned_wasm_never_a_caller_choice() {
         "sanity check: the two wasms really are different",
     );
 
-    let pk = sample_pk(&env, 9);
+    let pk = sample_pk(&env, 6);
     let client = SmartWalletFactoryClient::new(&env, &factory_id);
-    let address = client.deploy(&pk);
+    let wallet_address = client.deploy(&pk);
+    assert_eq!(client.resolve(&pk), wallet_address);
 
+    // The wallet at the address the factory reports must be the pinned
+    // smart-wallet implementation: it answers the real interface and is
+    // initialized with the key the caller asked for.
     let stored_pk: BytesN<65> = env.invoke_contract(
-        &address,
+        &wallet_address,
         &soroban_sdk::Symbol::new(&env, "get_public_key"),
         soroban_sdk::vec![&env],
     );
-    assert_eq!(
-        stored_pk, pk,
-        "the deployed contract is a real smart-wallet, not attacker-chosen code"
+    assert_eq!(stored_pk, pk);
+}
+
+#[test]
+fn deployed_wallet_is_bound_to_the_origin_host_rp_id_hash() {
+    // The rpIdHash a wallet pins is sha256 of the factory origin's host
+    // (no scheme, no port), i.e. the WebAuthn rpId for that origin.
+    let env = Env::default();
+    let (factory_id, _) = setup(&env);
+    let pk = sample_pk(&env, 8);
+
+    let client = SmartWalletFactoryClient::new(&env, &factory_id);
+    let wallet_address = client.deploy(&pk);
+
+    let stored: BytesN<32> = env.invoke_contract(
+        &wallet_address,
+        &soroban_sdk::Symbol::new(&env, "get_rp_id_hash"),
+        soroban_sdk::vec![&env],
     );
+    let expected = env
+        .crypto()
+        .sha256(&Bytes::from_slice(&env, b"polaris-frontend-iota.vercel.app"));
+    assert_eq!(stored, BytesN::from_array(&env, &expected.to_array()));
 }

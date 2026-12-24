@@ -10,7 +10,10 @@ cd "$(git rev-parse --show-toplevel)"
 # lowercase `truncated` followed by a char count.
 PATTERN='truncated [0-9]+ chars|^<<<<<<< |^>>>>>>> |^=======$'
 
-if git grep -nIE "$PATTERN" -- . ':!scripts/check-source-integrity.sh'; then
+# The note excluded below quotes a placeholder on purpose, to document the
+# bug it describes.
+if git grep -nIE "$PATTERN" -- . ':!scripts/check-source-integrity.sh' \
+  ':!docs/note-smart-wallet-clientdata-parse-error-test.md'; then
   echo "error: truncation placeholder or merge-conflict marker found (see above)" >&2
   exit 1
 fi

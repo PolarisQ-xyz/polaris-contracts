@@ -10,8 +10,7 @@
 
 Complete this section if your change touches `contracts/*/src/lib.rs` (or any
 code that moves balances, share accounting, or signature verification). See
-the [funds-critical changes](./CONTRIBUTING.md#funds-critical-changes) section
-of CONTRIBUTING.md for the reasoning behind each item.
+the [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md#funds-critical-changes) guide before ticking each item.
 
 - [ ] **Solvency asserted for multi-holder flows** — the invariant
   `collateral_token.balance(contract) == contract.total_supply` holds under
@@ -22,6 +21,9 @@ of CONTRIBUTING.md for the reasoning behind each item.
 - [ ] **WASM rebuilt and hash table updated** — `cargo build --release
   --target wasm32v1-none` was run and the recorded WASM hash table reflects
   the new build.
+- [ ] **`interface/wasm` re-synced** — if a contract interface changed, ran
+  `scripts/sync-interface-wasm.sh` so `interface/wasm/` and its `SHA256SUMS`
+  reflect the new build. (N/A if no contract interface changed.)
 - [ ] **WASM copied into `polaris-oracle/wasm/`** — the rebuilt artifact was
   copied to the oracle-side `wasm/` directory so both sides stay in sync.
 - [ ] **Oracle-side argument changes coordinated** — any change to the

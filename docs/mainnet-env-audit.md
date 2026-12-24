@@ -84,7 +84,7 @@ defaults. So overriding only one of them gives a half-switched config.
 
 | Variable | Default | Effect if unset on mainnet | |
 |---|---|---|---|
-| `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Every read, simulation and submission goes to testnet | 🔴 |
+| `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Every read, simulation and submission goes to testnet. The mainnet value (provider, plan, failover) is decided in [`mainnet-rpc.md`](./mainnet-rpc.md). | 🔴 |
 | `STELLAR_NETWORK_PASSPHRASE` | `Test SDF Network ; September 2015` | Every tx signed for testnet. `auth-relay.service.ts:83` adds a second `?? Networks.TESTNET` fallback on top. | 🔴 |
 | `STELLAR_NETWORK` | `testnet` | Passed as `--network` to every CLI deploy/invoke | 🔴 |
 | `XLM_USD_FEED_ID` | `100` | An unverified placeholder Lazer feed id, stored into every market `initialize()` | 🔴 |
@@ -118,7 +118,7 @@ defaults. So overriding only one of them gives a half-switched config.
 
 | Variable | Default | Effect if unset on mainnet | |
 |---|---|---|---|
-| `NEXT_PUBLIC_STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Freighter trades are built and submitted against testnet. **Missing from `README.md`'s production table and from `.env.local.example`**, so following the docs leaves it unset. | 🔴 |
+| `NEXT_PUBLIC_STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Freighter trades are built and submitted against testnet. **Missing from `README.md`'s production table and from `.env.local.example`**, so following the docs leaves it unset. The value ships in the JS bundle, so it must be a separate browser key, not the oracle's (see [`mainnet-rpc.md`](./mainnet-rpc.md)). | 🔴 |
 | `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE` | `Test SDF Network ; September 2015` | Same, and also undocumented. The Freighter network check then rejects a correctly configured mainnet wallet with a hardcoded "Switch it to Testnet" (`freighter-wallet.ts:92`). | 🔴 |
 | `NEXT_PUBLIC_ORACLE_URL` | `http://localhost:3001` | Every API call fails. This fails loudly. | 🟠 |
 | `NEXT_PUBLIC_WEBAUTHN_RP_ID` | n/a | Documented as production-critical, but **no code in `src/` reads it**. Either wire it up or drop it from the docs. | 🟠 (doc drift) |
@@ -144,6 +144,7 @@ configured passphrase.
 - [ ] Oracle: `EMAIL_PROVIDER=resend`, `EMAIL_WALLET_ENC_KEY`, `SESSION_JWT_SECRET`, `NODE_ENV=production`, `CORS_ORIGINS` are set
 - [ ] Frontend: `NEXT_PUBLIC_STELLAR_RPC_URL`, `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE`, `NEXT_PUBLIC_ORACLE_URL` are set in Vercel Production before the build
 - [ ] Contracts: no `mock-lazer`/`mock-redstone` deployed; every `initialize()` uses the mainnet recipe in `README.md` → "Deploying"
+- [ ] RPC: the provider plans in [`mainnet-rpc.md`](./mainnet-rpc.md) are bought, the browser uses its own key (not the oracle's), and `scripts/rpc-probe.sh` passes against each endpoint at its modelled peak (#46)
 
 ## How to re-run this audit
 
