@@ -1,4 +1,7 @@
-# Threat Model & Trust Assumptions
+# Threat model
+
+See also: [Settlement failure runbook](runbooks/settlement-failure.md) — what to do
+when a market can't settle.
 
 This document is the single source of truth for the trust assumptions of the
 contracts in this repository. It lists every actor, what they can do per
@@ -29,7 +32,7 @@ Oracle providers covered: **Pyth / Lazer**, **Reflector**, and **RedStone**.
 
 | Actor | Trust level |
 | --- | --- |
-| Market admin | Trusted for configuration, not for funds |
+| Market admin | Trusted only to pause/unpause and rotate admin; not for funds or oracles |
 | Perpetual admin | Trusted for lifecycle, not for funds |
 | Vault admin | **Fully trusted** — controls all pooled funds |
 | Factory admin | Trusted only at initialization |
@@ -40,80 +43,134 @@ Oracle providers covered: **Pyth / Lazer**, **Reflector**, and **RedStone**.
 
 ## Capabilities per contract
 
+Each table lists every state-changing `pub fn` of the contract, who may call
+it, and how that is enforced. Read-only getters (`get_*`, `is_paused`,
+`preview_*`, `resolve*`, `is_deployed`) are omitted: they are callable by anyone
+and change nothing.
+
 ### `ctf-math`
 
-Pure math library. No storage, no admin, no external calls.
+Library crate (no contract, no storage, no admin). Mostly pure math, but
+`verify_oracle_corroboration` (via the `sep40` client) makes **read-only
+external calls** to the SEP-40 oracles (Reflector, RedStone) passed to it by
+`market` / `perpetual`.
 
-- **Actors:** none.
-- **Worst case:** none — correctness is enforced by tests and by callers.
-- **Mitigations:** unit tests; callers validate inputs.
-- **Accepted risks:** none.
+- **Actors:** none of its own; it runs in the caller's context.
+- **Worst case:** a bug here mis-prices trades or mis-validates oracle prices in
+  both `market` and `perpetual`. A malicious oracle passed in can return
+  arbitrary values; the function fails closed on unavailable, stale, or
+  decimals-changed readings.
+- **Mitigations:** unit tests; callers validate inputs and own every storage
+  write and `require_auth()`.
+- **Accepted risks:** oracle honesty (see "Oracle providers").
 
 ### `market`
 
-- **Market admin** can:
-  - pause / unpause the market,
-  - set the oracle configuration, including `lazer_contract` and other
-    oracle addresses,
-  - update market parameters within configured bounds.
-- **Any user** can call `settle`, `cancel`, and `settle_via_reflector`.
-- **Worst case (admin malicious/compromised):** the admin can point the market
-  at an attacker-controlled `lazer_contract`, which effectively lets the admin
-  choose prices, and can pause trading to grief users. The admin cannot move
-  user funds directly.
-- **Worst case (permissionless caller malicious):** `settle`, `cancel`, and
-  `settle_via_reflector` are permissionless by design; a caller can only trigger
-  settlement/cancellation that the contract logic already permits. They cannot
-  fabricate outcomes beyond what the configured oracle reports.
-- **Mitigations:** oracle address changes are admin-gated; settlement reads from
-  the configured oracle; timestamp windows and tolerance bounds constrain when
-  and how a price is accepted.
-- **Accepted risks:** the admin is trusted not to point `lazer_contract` at a
-  malicious contract (see the mock-lazer network guard issue). Timestamp-window
-  and tolerance-bound gaps found during audit are tracked as follow-up issues.
+Every parameter (admin, treasury, oracle addresses — `lazer_contract`,
+`feed_id`, Reflector `OracleFeedConfig`, optional RedStone — fees, expiry, grace
+period) is fixed at `initialize`. There is no entrypoint that changes oracle
+configuration or market parameters afterwards.
+
+| Entrypoint | Who can call | Auth |
+| --- | --- | --- |
+| `initialize` | anyone, once | `admin.require_auth()` |
+| `pause` / `unpause` | admin | `require_admin` (identity check + `require_auth`) |
+| `propose_admin` | admin | `require_admin` |
+| `accept_admin` | proposed admin | `new_admin.require_auth()` |
+| `split`, `merge`, `buy`, `sell`, `redeem` | any user (own balances) | `user.require_auth()` |
+| `transfer` | holder | `from.require_auth()` |
+| `settle`, `settle_via_reflector` | anyone, after expiry | none (oracle-verified) |
+| `cancel` | anyone, after `expiry + grace_period` | none |
+
+- **Worst case (admin malicious/compromised):** the admin can pause trading
+  to grief users and hand the admin role to another address. The admin
+  **cannot** redirect oracles, change fees or parameters, or move user funds
+  after `initialize`.
+- **Worst case (deployer/initializer malicious):** `initialize` can point the
+  market at an attacker-controlled `lazer_contract` or SEP-40 oracle, which
+  effectively chooses the settlement price. Users must verify a market's
+  oracle configuration (`get_market`, `get_redstone_oracle`) before trading.
+- **Worst case (permissionless caller malicious):** `settle`,
+  `settle_via_reflector`, and `cancel` can only do what the contract already
+  permits; they cannot fabricate outcomes beyond what the configured oracles
+  report.
+- **Mitigations:** oracle config immutable after init; timestamp windows,
+  tolerance bounds, decimals pinning and cross-oracle corroboration constrain
+  which price is accepted.
+- **Accepted risks:** the initializer is trusted to configure legitimate oracle
+  contracts (see the mock-lazer network guard issue). Timestamp-window and
+  tolerance-bound gaps found during audit are tracked as follow-up issues.
 
 ### `perpetual`
 
-- **Perpetual admin** can terminate the perpetual.
-- **Any user** can interact with permissionless entry points (open/close,
-  settle, cancel) subject to contract checks.
-- **Worst case (admin malicious/compromised):** the admin can terminate the
-  perpetual, halting new activity and forcing wind-down. The admin cannot move
-  user funds directly.
-- **Mitigations:** termination is a bounded lifecycle action; existing positions
-  follow the documented wind-down path.
+| Entrypoint | Who can call | Auth |
+| --- | --- | --- |
+| `initialize` | anyone, once | `admin.require_auth()` |
+| `pause` / `unpause` | admin | `m.admin.require_auth()` |
+| `set_fee_curve` | admin | `m.admin.require_auth()`; decrease-only, while open |
+| `terminate` | admin | identity check + `admin.require_auth()` |
+| `split`, `merge`, `buy`, `sell`, `redeem` | any user (own balances) | `user.require_auth()` |
+| `transfer` | holder | `from.require_auth()` |
+| `record_price_checkpoint` | anyone | none (oracle-verified) |
+
+- **Worst case (admin malicious/compromised):** the admin can pause trading,
+  lower the fee curve (never raise it), and terminate the perpetual, sweeping
+  the AMM pool to the treasury and forcing wind-down via `redeem`. The admin
+  cannot change oracle configuration after `initialize` or move user balances
+  directly.
+- **Mitigations:** `set_fee_curve` is decrease-only; termination is a one-way
+  lifecycle action with a documented `redeem` path; checkpoints are purely
+  informational and require Lazer + Reflector + RedStone agreement.
 - **Accepted risks:** the admin is trusted to terminate only for legitimate
-  reasons (e.g. oracle failure).
+  reasons (e.g. oracle failure); the initializer is trusted to configure
+  legitimate oracles.
 
 ### `vault`
 
-- **Vault admin** controls all pooled funds: it can move, allocate, and withdraw
-  pooled assets.
-- **Worst case (admin malicious/compromised):** total loss of pooled funds. This
-  is the highest-trust role in the system.
-- **Mitigations:** none at the contract level beyond access control — the admin
-  is fully trusted by design.
+| Entrypoint | Who can call | Auth |
+| --- | --- | --- |
+| `initialize` | first caller, once | none |
+| `deposit` | anyone | `from.require_auth()` |
+| `withdraw` | admin | identity check + `admin.require_auth()` |
+| `propose_admin` / `cancel_admin_proposal` | admin | identity check + `current_admin.require_auth()` |
+| `accept_admin` | proposed admin, before expiry | `new_admin.require_auth()` |
+
+- **Worst case (admin malicious/compromised):** `withdraw` sends the vault's
+  balance to any address — total loss of pooled funds. This is the
+  highest-trust role in the system.
+- **Worst case (front-run initialize):** `initialize` is unauthenticated, so
+  deploy and initialize atomically.
+- **Mitigations:** two-step, expiring admin rotation; otherwise the admin is
+  fully trusted by design.
 - **Accepted risks:** vault depositors trust the vault admin. This must be
   called out in user-facing docs and in the mainnet checklist (#15).
 
 ### `smart-wallet`
 
-- **Owner** controls the wallet's own funds and can authorize calls.
-- **Worst case (owner compromised):** loss of that wallet's funds only; no
+| Entrypoint | Who can call | Auth |
+| --- | --- | --- |
+| `init` | first caller, once (the factory, at deploy) | none |
+| `__check_auth` | Soroban host | WebAuthn secp256r1 signature by the stored passkey, bound to the stored origin / rp-id hash |
+
+- **Worst case (passkey compromised):** loss of that wallet's funds only; no
   cross-wallet impact.
-- **Mitigations:** per-wallet ownership; no shared state with other wallets.
-- **Accepted risks:** standard smart-wallet key-management risk borne by the
-  owner.
+- **Mitigations:** per-wallet key; no shared state; `init` runs atomically in
+  the factory's `deploy`.
+- **Accepted risks:** standard passkey key-management risk borne by the owner.
 
 ### `smart-wallet-factory`
 
-- **Factory admin** is trusted **only at initialization** (e.g. to set the
-  initial configuration / implementation).
-- **Worst case (admin malicious/compromised):** if compromised before
-  initialization completes, the admin could set a malicious initial
-  configuration. After initialization the admin has no ongoing power.
-- **Mitigations:** initialization is a one-time action; post-init the admin
-  cannot reconfigure existing wallets.
+| Entrypoint | Who can call | Auth |
+| --- | --- | --- |
+| `initialize` | anyone, once | `admin.require_auth()` |
+| `deploy` | anyone | none (address derived from the public key) |
+
+- **Worst case (admin/initializer malicious):** at initialization, a malicious
+  wasm hash or origin is baked into every wallet the factory deploys. After
+  initialization there is no admin-gated entrypoint; the admin has no ongoing
+  power.
+- **Mitigations:** initialization is one-time; deployed wallets cannot be
+  reconfigured.
 - **Accepted risks:** trust in the factory admin is limited to the init window.
 
 ### Mock contracts (`mock-lazer`, `mock-redstone`)
@@ -133,15 +190,17 @@ A malicious or colluding oracle can report arbitrary prices, which flows into
 
 | Provider | Used by | Worst case if malicious/compromised | Mitigations | Accepted risks |
 | --- | --- | --- | --- | --- |
-| Pyth / Lazer | `market`, `perpetual` | Arbitrary prices → incorrect settlement and payouts | Timestamp windows and tolerance bounds; admin-selected `lazer_contract` | Operator honesty assumed; admin must select a legitimate contract |
-| Reflector | `market` (`settle_via_reflector`) | Arbitrary prices → incorrect settlement | Same bounds as above | Operator honesty assumed |
+| Pyth / Lazer | `market`, `perpetual` | Arbitrary prices → incorrect settlement and payouts | Timestamp windows and tolerance bounds; `lazer_contract` fixed at `initialize` | Operator honesty assumed; initializer must select a legitimate contract |
+| Reflector | `market`, `perpetual` (via `ctf-math`) | Arbitrary prices → incorrect settlement | Same bounds as above | Operator honesty assumed |
 | RedStone | `market`, `perpetual` | Arbitrary prices → incorrect settlement | Same bounds as above | Operator honesty assumed |
 
 ## Accepted risks summary
 
 - Vault admin is fully trusted with pooled funds.
-- Market admin can effectively choose prices by selecting `lazer_contract`.
-- Perpetual admin can terminate at will.
+- Market/perpetual initializer can effectively choose prices by selecting
+  `lazer_contract` / oracle addresses; these are immutable after `initialize`.
+- Market admin can pause/unpause and rotate admin only.
+- Perpetual admin can pause, lower fees, and terminate at will.
 - Factory admin is trusted only during initialization.
 - Pyth/Lazer, Reflector, and RedStone operators are trusted to be honest and
   not to collude.

@@ -7,12 +7,40 @@
 
 extern crate std;
 
-use soroban_sdk::testutils::Address as _;
+use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::{token, Address, Env};
 
 /// The mock oracle contracts, re-exported so tests have one import path.
 pub use polaris_mock_lazer as mock_lazer;
-pub use polaris_mock_redstone as mock_sep40;
+/// The one SEP-40 mock, standing in for the Reflector and RedStone legs alike
+/// (both real providers implement the identical interface).
+pub mod mock_sep40 {
+    pub use polaris_mock_redstone::{MockRedstone as MockSep40, MockRedstoneClient as MockSep40Client};
+}
+
+/// `decimals()` reported by a mock from [`register_sep40`] until a test
+/// overrides it; matches the real Reflector testnet oracle.
+pub const SEP40_DECIMALS: u32 = 14;
+
+/// The mocks refuse to run off testnet, and `Env::default()` isn't testnet.
+fn use_testnet(env: &Env) {
+    env.ledger().set_network_id(polaris_mock_redstone::TESTNET_NETWORK_ID);
+}
+
+/// Register a [`mock_lazer::MockLazer`], switching `env` to testnet.
+pub fn register_lazer(env: &Env) -> Address {
+    use_testnet(env);
+    env.register(mock_lazer::MockLazer, ())
+}
+
+/// Register a [`mock_sep40::MockSep40`] reporting [`SEP40_DECIMALS`],
+/// switching `env` to testnet.
+pub fn register_sep40(env: &Env) -> Address {
+    use_testnet(env);
+    let id = env.register(mock_sep40::MockSep40, ());
+    mock_sep40::MockSep40Client::new(env, &id).set_decimals(&SEP40_DECIMALS);
+    id
+}
 
 /// Wire-format payload matching pyth-lazer-stellar-sdk's parser: magic(4) +
 /// timestamp(8, LE µs) + channel(1) + num_feeds(1) + [feed_id(4) +
@@ -24,9 +52,23 @@ pub fn build_payload(
     exponent: i16,
     feed_ts_micros: u64,
 ) -> std::vec::Vec<u8> {
+    build_payload_with_feed_ts(feed_id, price, exponent, feed_ts_micros, Some(feed_ts_micros))
+}
+
+/// Same as `build_payload`, but lets the feed's own `feed_update_timestamp`
+/// property be omitted (`None`) while the payload-level timestamp stays
+/// `payload_ts_micros` — the shape that drives the
+/// contracts' `unwrap_or(verified.timestamp)` fallback.
+pub fn build_payload_with_feed_ts(
+    feed_id: u32,
+    price: i64,
+    exponent: i16,
+    payload_ts_micros: u64,
+    feed_ts_micros: Option<u64>,
+) -> std::vec::Vec<u8> {
     let mut b = std::vec::Vec::new();
     b.extend_from_slice(&2_479_346_549u32.to_le_bytes()); // magic
-    b.extend_from_slice(&feed_ts_micros.to_le_bytes()); // top-level timestamp
+    b.extend_from_slice(&payload_ts_micros.to_le_bytes()); // top-level timestamp
     b.push(3); // channel = FixedRate200ms
     b.push(1); // num_feeds
     b.extend_from_slice(&feed_id.to_le_bytes());
@@ -36,8 +78,13 @@ pub fn build_payload(
     b.push(4); // property: exponent
     b.extend_from_slice(&(exponent as u16).to_le_bytes());
     b.push(12); // property: feed_update_timestamp
-    b.push(1); // exists = true
-    b.extend_from_slice(&feed_ts_micros.to_le_bytes());
+    match feed_ts_micros {
+        Some(ts) => {
+            b.push(1); // exists = true
+            b.extend_from_slice(&ts.to_le_bytes());
+        }
+        None => b.push(0), // exists = false
+    }
     b
 }
 
@@ -46,8 +93,13 @@ pub fn build_payload(
 pub fn fund(env: &Env, admin: &Address, to: &Address, amount: i128) -> Address {
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token_id = sac.address();
-    token::StellarAssetClient::new(env, &token_id).mint(to, &amount);
+    mint(env, &token_id, to, amount);
     token_id
+}
+
+/// Mint `amount` of an existing Stellar asset contract's token to `to`.
+pub fn mint(env: &Env, token_id: &Address, to: &Address, amount: i128) {
+    token::StellarAssetClient::new(env, token_id).mint(to, &amount);
 }
 
 /// Create a fresh funded account: a random address holding `amount` of a new
@@ -57,4 +109,36 @@ pub fn funded_account(env: &Env, amount: i128) -> (Address, Address) {
     let holder = Address::generate(env);
     let token_id = fund(env, &admin, &holder, amount);
     (holder, token_id)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use polaris_mock_redstone::TESTNET_NETWORK_ID;
+    use soroban_sdk::Bytes;
+
+    #[test]
+    fn payload_layout_with_and_without_the_feed_timestamp() {
+        let with = build_payload(100, 5, -8, 7);
+        let without = build_payload_with_feed_ts(100, 5, -8, 7, None);
+        assert_eq!(with.len(), 41);
+        assert_eq!(without.len(), 33);
+        assert_eq!(with[..32], without[..32]);
+        assert_eq!((with[32], without[32]), (1, 0));
+        assert_eq!(with[33..], 7u64.to_le_bytes());
+    }
+
+    #[test]
+    fn registered_mocks_are_usable() {
+        let env = Env::default();
+        let lazer = register_lazer(&env);
+        let sep40 = register_sep40(&env);
+        assert_eq!(env.ledger().network_id().to_array(), TESTNET_NETWORK_ID);
+
+        let data = Bytes::from_slice(&env, &build_payload(100, 5, -8, 7));
+        assert_eq!(mock_lazer::MockLazerClient::new(&env, &lazer).verify_update(&data), data);
+        let client = mock_sep40::MockSep40Client::new(&env, &sep40);
+        assert_eq!(client.decimals(), SEP40_DECIMALS);
+        assert_eq!(client.resolution(), 300);
+    }
 }
