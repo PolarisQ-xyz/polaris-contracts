@@ -140,11 +140,15 @@ fn numeric_bounds_reject_the_values_that_would_break_settlement() {
     assert!(max_staleness_secs("0").is_err());
     assert_eq!(max_staleness_secs(" 600 "), Ok(600));
     assert!(max_staleness_secs("-1").is_err());
+    assert_eq!(max_staleness_secs("86400"), Ok(86_400));
+    let err = max_staleness_secs("86401").unwrap_err();
+    assert!(err.contains("86400 (on-chain MAX_STALENESS_SECS)"), "{err}");
 
     assert!(tolerance_bps("0").is_err());
     assert_eq!(tolerance_bps("1"), Ok(1));
-    assert_eq!(tolerance_bps("10000"), Ok(10_000));
-    assert!(tolerance_bps("10001").is_err());
+    assert_eq!(tolerance_bps("1000"), Ok(1_000));
+    let err = tolerance_bps("1001").unwrap_err();
+    assert!(err.contains("1000 (on-chain MAX_TOLERANCE_BPS)"), "{err}");
     assert!(tolerance_bps("1.5").is_err());
 
     assert!(feed_id("0").is_err());
@@ -175,4 +179,25 @@ fn feed_json_has_the_documented_readme_shape() {
         feed(Provider::Reflector, Network::Testnet, TESTNET_REFLECTOR).to_json(),
         readme
     );
+}
+
+// ---------- command line ----------
+
+#[test]
+fn help_is_recognized_anywhere_on_the_command_line() {
+    let help = |line: &str| wants_help(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
+    for line in [
+        "help",
+        "-h",
+        "--help",
+        "feed --help",
+        "feed -h",
+        "price-oracle --help",
+        "feed --network testnet --help",
+    ] {
+        assert!(help(line), "{line}");
+    }
+    for line in ["", "feed", "feed --network testnet", "feed help"] {
+        assert!(!help(line), "{line}");
+    }
 }

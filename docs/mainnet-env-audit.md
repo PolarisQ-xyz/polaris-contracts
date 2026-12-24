@@ -84,7 +84,7 @@ defaults. So overriding only one of them gives a half-switched config.
 
 | Variable | Default | Effect if unset on mainnet | |
 |---|---|---|---|
-| `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Every read, simulation and submission goes to testnet | 🔴 |
+| `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Every read, simulation and submission goes to testnet. The mainnet value (provider, plan, failover) is decided in [`mainnet-rpc.md`](./mainnet-rpc.md). | 🔴 |
 | `STELLAR_NETWORK_PASSPHRASE` | `Test SDF Network ; September 2015` | Every tx signed for testnet. `auth-relay.service.ts:83` adds a second `?? Networks.TESTNET` fallback on top. | 🔴 |
 | `STELLAR_NETWORK` | `testnet` | Passed as `--network` to every CLI deploy/invoke | 🔴 |
 | `XLM_USD_FEED_ID` | `100` | An unverified placeholder Lazer feed id, stored into every market `initialize()` | 🔴 |
@@ -118,12 +118,53 @@ defaults. So overriding only one of them gives a half-switched config.
 
 | Variable | Default | Effect if unset on mainnet | |
 |---|---|---|---|
-| `NEXT_PUBLIC_STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Freighter trades are built and submitted against testnet. **Missing from `README.md`'s production table and from `.env.local.example`**, so following the docs leaves it unset. | 🔴 |
+| `NEXT_PUBLIC_STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Freighter trades are built and submitted against testnet. **Missing from `README.md`'s production table and from `.env.local.example`**, so following the docs leaves it unset. The value ships in the JS bundle, so it must be a separate browser key, not the oracle's (see [`mainnet-rpc.md`](./mainnet-rpc.md)). | 🔴 |
 | `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE` | `Test SDF Network ; September 2015` | Same, and also undocumented. The Freighter network check then rejects a correctly configured mainnet wallet with a hardcoded "Switch it to Testnet" (`freighter-wallet.ts:92`). | 🔴 |
 | `NEXT_PUBLIC_ORACLE_URL` | `http://localhost:3001` | Every API call fails. This fails loudly. | 🟠 |
 | `NEXT_PUBLIC_WEBAUTHN_RP_ID` | n/a | Documented as production-critical, but **no code in `src/` reads it**. Either wire it up or drop it from the docs. | 🟠 (doc drift) |
 | `NEXT_PUBLIC_FEATURED_MARKET_ID` | none | Landing-page widget hidden when unset. Must be a mainnet market id if set. | 🟢 |
 
-`NEXT_PUBLIC_*` values are inlined at `next build` 
+`NEXT_PUBLIC_*` values are inlined at `next build` time. They have to be in
+Vercel's **Production** environment *before* the build, and changing one
+later means rebuilding.
 
-/* … truncated 2461 chars — edit only what you need near the top … */
+**Recommended fix (frontend PR):** document both `NEXT_PUBLIC_STELLAR_*`
+variables in the README and `.env.local.example`. Fail a production build
+(`VERCEL_ENV === 'production'`) when they're unset. Derive the Freighter
+error message and the landing footer's "Stellar testnet" copy from the
+configured passphrase.
+
+## Mainnet go/no-go checklist
+
+- [ ] Oracle: the network-default fix and mainnet boot guard above are merged
+- [ ] Oracle: `STELLAR_RPC_URL`, `STELLAR_NETWORK_PASSPHRASE` (`Public Global Stellar Network ; September 2015`) and `STELLAR_NETWORK` are set and agree with each other
+- [ ] Oracle: `XLM_USD_FEED_ID` and `FEED_CATALOG` use Pyth's real registered Lazer id, not `100`
+- [ ] Oracle: `EMAIL_WALLET_ORIGIN`/`EMAIL_WALLET_RP_ID` equal the mainnet smart-wallet factory's pinned origin
+- [ ] Oracle: `LAZER_CONTRACT` is the real verifier; `MOCK_REDSTONE_CONTRACT` is unset; faucet is disabled
+- [ ] Oracle: `EMAIL_PROVIDER=resend`, `EMAIL_WALLET_ENC_KEY`, `SESSION_JWT_SECRET`, `NODE_ENV=production`, `CORS_ORIGINS` are set
+- [ ] Frontend: `NEXT_PUBLIC_STELLAR_RPC_URL`, `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE`, `NEXT_PUBLIC_ORACLE_URL` are set in Vercel Production before the build
+- [ ] Contracts: no `mock-lazer`/`mock-redstone` deployed; every `initialize()` uses the mainnet recipe in `README.md` → "Deploying"
+- [ ] RPC: the provider plans in [`mainnet-rpc.md`](./mainnet-rpc.md) are bought, the browser uses its own key (not the oracle's), and `scripts/rpc-probe.sh` passes against each endpoint at its modelled peak (#46)
+
+## How to re-run this audit
+
+```sh
+# contracts: expect no hits outside tests/docs
+git grep -n -E 'std::env|option_env!|env!\(' -- 'contracts/*'
+# oracle / frontend: every default lives at a `process.env.X ?? <default>`
+git grep -n 'process\.env' -- 'src/*' ':!*.spec.ts' ':!*.test.*'
+git grep -n -i -E 'testnet|friendbot|Test SDF|localhost' -- 'src/*' '.env*'
+```
+
+For each hit, ask whether the default would silently apply on mainnet if
+the variable were unset. Then compare the result with the tables above.
+
+## Follow-ups (not blockers)
+
+- `mock-lazer`/`mock-redstone` could refuse to run on mainnet on-chain by
+  checking `env.ledger().network_id()` against the mainnet passphrase hash.
+  Today "never deploy to mainnet" is documentation only. Doing this changes
+  their wasm hashes, so it belongs in its own change.
+- Oracle: `fly.toml`'s `internal_port = 3001` relies on `PORT=3001` being set
+  (the code default is `3000`). This isn't network-shaped, but it's the same
+  class of silent default.

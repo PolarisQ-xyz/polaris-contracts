@@ -2,7 +2,7 @@
 extern crate std;
 
 use super::*;
-use polaris_mock_lazer::MockLazer;
+use polaris_test_utils::{build_payload, mock_sep40, register_lazer, register_sep40};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger},
     token, Bytes, Env, IntoVal, Symbol, TryIntoVal,
@@ -47,78 +47,8 @@ const MARKET_WASM: &[u8] =
 const FEED_ID: u32 = 100;
 const DAY: u64 = 86_400;
 const REFLECTOR_DECIMALS: u32 = 14; // matches the real Reflector testnet oracle, confirmed live
-const REFLECTOR_RESOLUTION_SECS: u32 = 300;
 const REFLECTOR_MAX_STALENESS_SECS: u64 = 600;
 const REFLECTOR_TOLERANCE_BPS: u32 = 150;
-
-/// Duplicated from `contracts/market/src/test.rs`'s own `mod mock_reflector`
-/// — same "exact copy, nothing vault-specific" precedent already set by
-/// `build_payload` below. This crate has no source dependency on
-/// `polaris-market` (only a hand-declared client trait, see the module doc
-/// on `MarketContract` in `lib.rs`), so it can't share the Rust type
-/// declaration directly; the wasm's own internal code is what actually
-/// constructs `Asset`/`PriceData` when it calls `lastprice`, so this only
-/// needs matching XDR shape (variant/field order), not identity.
-mod mock_reflector {
-    use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env, Map, Symbol};
-
-    use polaris_ctf_math::sep40::{Asset, PriceData};
-
-    const PRICES_KEY: Symbol = symbol_short!("px");
-
-    #[contract]
-    pub struct MockReflector;
-
-    #[contractimpl]
-    impl MockReflector {
-        /// Keyed by `asset`, like the real SEP-40 providers — a price set for
-        /// one asset is invisible to `lastprice` for any other, so a
-        /// mis-configured `OracleFeedConfig.asset` fails a test instead of
-        /// silently passing.
-        pub fn set_price(env: Env, asset: Asset, price: i128, timestamp: u64) {
-            let mut prices = Self::prices(&env);
-            prices.set(asset, (price, timestamp));
-            env.storage().instance().set(&PRICES_KEY, &prices);
-        }
-
-        pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
-            Self::prices(&env).get(asset).map(|(price, timestamp)| PriceData { price, timestamp })
-        }
-
-        fn prices(env: &Env) -> Map<Asset, (i128, u64)> {
-            env.storage().instance().get(&PRICES_KEY).unwrap_or_else(|| Map::new(env))
-        }
-
-        pub fn decimals(_env: Env) -> u32 {
-            super::REFLECTOR_DECIMALS
-        }
-
-        pub fn resolution(_env: Env) -> u32 {
-            super::REFLECTOR_RESOLUTION_SECS
-        }
-    }
-}
-
-/// Wire-format payload matching pyth-lazer-stellar-sdk's parser — exact
-/// copy of `contracts/market/src/test.rs`'s `build_payload`, since this is
-/// the format `settle` needs and there's nothing vault-specific about it.
-fn build_payload(feed_id: u32, price: i64, exponent: i16, feed_ts_micros: u64) -> std::vec::Vec<u8> {
-    let mut b = std::vec::Vec::new();
-    b.extend_from_slice(&2_479_346_549u32.to_le_bytes());
-    b.extend_from_slice(&feed_ts_micros.to_le_bytes());
-    b.push(3);
-    b.push(1);
-    b.extend_from_slice(&feed_id.to_le_bytes());
-    b.push(3);
-    b.push(0);
-    b.extend_from_slice(&(price as u64).to_le_bytes());
-    b.push(4);
-    b.extend_from_slice(&(exponent as u16).to_le_bytes());
-    b.push(12);
-    b.push(1);
-    b.extend_from_slice(&feed_ts_micros.to_le_bytes());
-    b
-}
 
 struct Harness {
     env: Env,
@@ -130,6 +60,8 @@ struct Harness {
 fn setup() -> Harness {
     let env = Env::default();
     env.mock_all_auths();
+    // MockLazer refuses to run on any other network.
+    env.ledger().set_network_id(TESTNET_NETWORK_ID);
     env.ledger().set_timestamp(1_000_000);
 
     let admin = Address::generate(&env);
@@ -246,6 +178,28 @@ fn redemption_proceeds_do_not_make_the_balance_go_negative() {
 
     assert_eq!(client.try_withdraw(&h.admin, &recipient, &1), Err(Ok(Error::InsufficientBalance)));
     assert_eq!(client.get_balance(), 0);
+}
+
+#[test]
+fn seed_market_records_the_market_and_moves_capital() {
+    let h = setup();
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 5_000);
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    client.deposit(&lp, &1_000);
+
+    let market = Address::generate(&h.env);
+    assert!(!client.is_market_seeded(&market));
+
+    client.seed_market(&h.admin, &market, &600);
+    assert!(client.is_market_seeded(&market));
+    assert_eq!(client.get_balance(), 400);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&market), 600);
+
+    let not_admin = Address::generate(&h.env);
+    let result = client.try_seed_market(&not_admin, &market, &100);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.get_balance(), 400);
 }
 
 #[test]
@@ -402,6 +356,26 @@ fn instance_archives_past_the_ttl_window() {
     assert_eq!(ttl, 0, "instance must archive once the TTL window lapses");
 }
 
+/// An instance with its config keys gone (never set, or archived and not
+/// restored) must answer every config-reading entrypoint with the typed
+/// `NotInitialized`, not a host trap.
+#[test]
+fn unconfigured_instance_returns_not_initialized() {
+    let h = setup();
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    let caller = Address::generate(&h.env);
+    h.env.as_contract(&h.vault_id, || {
+        h.env.storage().instance().remove(&STORAGE_KEY_ADMIN);
+        h.env.storage().instance().remove(&STORAGE_KEY_TOKEN);
+    });
+
+    assert_eq!(client.try_get_admin(), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_deposit(&caller, &100), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_withdraw(&caller, &caller, &100), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_propose_admin(&caller, &caller), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.try_cancel_admin_proposal(&caller), Err(Ok(Error::NotInitialized)));
+}
+
 // ---------- admin rotation (#4) ----------
 
 #[test]
@@ -414,6 +388,8 @@ fn propose_then_accept_rotates_admin() {
     assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
     assert_eq!(client.get_admin(), h.admin); // not yet in effect
 
+    // Wait out the rotation timelock before the successor can accept.
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS);
     client.accept_admin(&new_admin);
     assert_eq!(client.get_admin(), new_admin);
     assert_eq!(client.get_pending_admin(), None); // consumed
@@ -452,6 +428,31 @@ fn accept_admin_rejects_an_address_that_was_never_proposed() {
     let result = client.try_accept_admin(&impostor);
     assert_eq!(result, Err(Ok(Error::NoPendingAdmin)));
     assert_eq!(client.get_admin(), h.admin);
+}
+
+#[test]
+fn accept_admin_is_rejected_before_the_rotation_delay_elapses() {
+    let h = setup();
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    let new_admin = Address::generate(&h.env);
+
+    client.propose_admin(&h.admin, &new_admin);
+
+    // Immediately, and one second before the delay ends: both rejected.
+    let result = client.try_accept_admin(&new_admin);
+    assert_eq!(result, Err(Ok(Error::AdminDelayNotElapsed)));
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS - 1);
+    let result = client.try_accept_admin(&new_admin);
+    assert_eq!(result, Err(Ok(Error::AdminDelayNotElapsed)));
+
+    // Rejection is not a consumption: the proposal survives and the admin is unchanged.
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+    assert_eq!(client.get_admin(), h.admin);
+
+    // Exactly at the boundary, acceptance goes through.
+    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 1);
+    client.accept_admin(&new_admin);
+    assert_eq!(client.get_admin(), new_admin);
 }
 
 // ---------- admin proposal lifetime (#153) ----------
@@ -528,8 +529,8 @@ fn redeem_from_market_traps_when_the_vault_holds_only_losing_shares() {
     vault_client.deposit(&lp, &10_000);
     vault_client.withdraw(&h.admin, &h.admin, &10_000);
 
-    let lazer_id = h.env.register(MockLazer, ());
-    let reflector_id = h.env.register(mock_reflector::MockReflector, ());
+    let lazer_id = register_lazer(&h.env);
+    let reflector_id = register_sep40(&h.env);
     let market_id = h.env.register(market_contract::WASM, ());
     let market_client = MarketClient::new(&h.env, &market_id);
     let expiry = h.env.ledger().timestamp() + DAY;
@@ -570,9 +571,9 @@ fn redeem_from_market_traps_when_the_vault_holds_only_losing_shares() {
     // Price $5,000 < $10,000 strike -> ResolvedNo. The vault's NO balance
     // is zero, so `redeem` pays out 0.
     let payload = build_payload(FEED_ID, 500_000, -2, expiry * 1_000_000);
-    let reflector_client = mock_reflector::MockReflectorClient::new(&h.env, &reflector_id);
+    let reflector_client = mock_sep40::MockSep40Client::new(&h.env, &reflector_id);
     reflector_client.set_price(
-        &market_contract::Asset::Other(soroban_sdk::Symbol::new(&h.env, "XLM")),
+        &polaris_ctf_math::sep40::Asset::Other(soroban_sdk::Symbol::new(&h.env, "XLM")),
         &(500_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
         &expiry,
     );

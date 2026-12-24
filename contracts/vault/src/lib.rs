@@ -3,11 +3,17 @@
 //! Polaris vault: pooled liquidity with an admin-rotatable authority.
 //!
 //! Admin rotation is two-step: the current admin proposes a successor, and
-//! the successor accepts. A pending proposal is bounded in time (see
-//! `ADMIN_PROPOSAL_TTL_SECS`) so a stale proposal can never be accepted
-//! months later, and the current admin can explicitly cancel one.
+//! the successor accepts. Acceptance is timelocked: it is rejected until
+//! `ADMIN_ROTATION_DELAY_SECS` have passed since the proposal, so users have a
+//! window to react to a rotation before it takes effect. A pending proposal is
+//! also bounded in time (see `ADMIN_PROPOSAL_TTL_SECS`) so a stale proposal can
+//! never be accepted months later, and the current admin can explicitly cancel
+//! one.
 
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol};
+use polaris_ctf_math::touch;
+use soroban_sdk::{
+    contract, contractevent, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol,
+};
 
 const STORAGE_KEY_ADMIN: Symbol = symbol_short!("admin");
 const STORAGE_KEY_TOKEN: Symbol = symbol_short!("token");
@@ -46,11 +52,53 @@ pub enum Error {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingAdmin {
     pub proposed: Address,
+    pub ready_at: u64,
     pub expires_at: u64,
+}
+
+#[contractevent]
+pub struct AdminProposed {
+    #[topic]
+    pub current_admin: Address,
+    pub new_admin: Address,
+    pub ready_at: u64,
+    pub expires_at: u64,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct AdminProposalCancelled {
+    #[topic]
+    pub current_admin: Address,
+    pub proposed: Address,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct AdminProposalExpired {
+    #[topic]
+    pub new_admin: Address,
+    pub expires_at: u64,
+}
+
+#[contractevent]
+pub struct AdminAccepted {
+    #[topic]
+    pub new_admin: Address,
 }
 
 #[contract]
 pub struct Vault;
+
+/// Reads the stored admin, or `NotInitialized` if the instance has no config
+/// (never set, or archived/removed). Entrypoints use this instead of
+/// `unwrap()` so clients get a typed error rather than a trap.
+fn load_admin(env: &Env) -> Result<Address, Error> {
+    env.storage().instance().get(&STORAGE_KEY_ADMIN).ok_or(Error::NotInitialized)
+}
+
+/// Reads the stored collateral token, or `NotInitialized` if missing.
+fn load_token(env: &Env) -> Result<Address, Error> {
+    env.storage().instance().get(&STORAGE_KEY_TOKEN).ok_or(Error::NotInitialized)
+}
 
 #[contractimpl]
 impl Vault {
@@ -66,8 +114,8 @@ impl Vault {
         Ok(())
     }
 
-    pub fn get_admin(env: Env) -> Address {
-        env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap()
+    pub fn get_admin(env: Env) -> Result<Address, Error> {
+        load_admin(&env)
     }
 
     pub fn get_balance(env: Env) -> i128 {
@@ -112,6 +160,23 @@ impl Vault {
     /// means (e.g. market redemption payouts) are not credited to it, so they
     /// cannot be withdrawn through this entrypoint.
     pub fn withdraw(env: Env, admin: Address, to: Address, amount: i128) -> Result<(), Error> {
+        let stored = load_admin(&env)?;
+        if admin != stored {
+            return Err(Error::Unauthorized);
+        }
+        admin.require_auth();
+        let token_id = load_token(&env)?;
+        token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &to, &amount);
+        let balance = Self::get_balance(env.clone()) - amount;
+        env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
+        touch(&env);
+        Ok(())
+    }
+
+    /// Moves `amount` of seed liquidity to `market_id` and records that this
+    /// vault is funding it. Unlike `withdraw`, the market is named explicitly,
+    /// so the vault's on-chain record of deployed capital stays accurate.
+    pub fn seed_market(env: Env, admin: Address, market_id: Address, amount: i128) -> Result<(), Error> {
         let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
         if admin != stored {
             return Err(Error::Unauthorized);
@@ -132,26 +197,33 @@ impl Vault {
         Ok(())
     }
 
+    pub fn is_market_seeded(env: Env, market_id: Address) -> bool {
+        env.storage()
+            .persistent()
+            .get(&(STORAGE_KEY_MARKETS, market_id))
+            .unwrap_or(false)
+    }
+
     pub fn propose_admin(env: Env, current_admin: Address, new_admin: Address) -> Result<(), Error> {
-        let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
+        let stored = load_admin(&env)?;
         if current_admin != stored {
             return Err(Error::Unauthorized);
         }
         current_admin.require_auth();
-        let expires_at = env.ledger().timestamp() + ADMIN_PROPOSAL_TTL_SECS;
+        let now = env.ledger().timestamp();
+        let ready_at = now + ADMIN_ROTATION_DELAY_SECS;
+        let expires_at = now + ADMIN_PROPOSAL_TTL_SECS;
         env.storage().instance().set(
             &STORAGE_KEY_PENDING_ADMIN,
-            &PendingAdmin { proposed: new_admin.clone(), expires_at },
+            &PendingAdmin { proposed: new_admin.clone(), ready_at, expires_at },
         );
-        env.events().publish(
-            (EVENT_ADMIN_PROPOSED, current_admin),
-            (new_admin, expires_at),
-        );
+        AdminProposed { current_admin, new_admin, ready_at, expires_at }.publish(&env);
+        touch(&env);
         Ok(())
     }
 
     pub fn cancel_admin_proposal(env: Env, current_admin: Address) -> Result<(), Error> {
-        let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
+        let stored = load_admin(&env)?;
         if current_admin != stored {
             return Err(Error::Unauthorized);
         }
@@ -162,10 +234,8 @@ impl Vault {
             .get(&STORAGE_KEY_PENDING_ADMIN)
             .ok_or(Error::NoPendingAdmin)?;
         env.storage().instance().remove(&STORAGE_KEY_PENDING_ADMIN);
-        env.events().publish(
-            (EVENT_ADMIN_PROPOSAL_CANCELLED, current_admin),
-            pending.proposed,
-        );
+        AdminProposalCancelled { current_admin, proposed: pending.proposed }.publish(&env);
+        touch(&env);
         Ok(())
     }
 
@@ -184,9 +254,13 @@ impl Vault {
         if env.ledger().timestamp() > pending.expires_at {
             return Err(Error::ProposalExpired);
         }
+        if env.ledger().timestamp() < pending.ready_at {
+            return Err(Error::AdminDelayNotElapsed);
+        }
         env.storage().instance().remove(&STORAGE_KEY_PENDING_ADMIN);
         env.storage().instance().set(&STORAGE_KEY_ADMIN, &new_admin);
-        env.events().publish((EVENT_ADMIN_ACCEPTED, new_admin), ());
+        AdminAccepted { new_admin }.publish(&env);
+        touch(&env);
         Ok(())
     }
 }

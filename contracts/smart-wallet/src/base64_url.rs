@@ -11,7 +11,7 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 /// This is the length contract between `src` and `dst`; callers must size
 /// their output buffer with it.
 pub const fn encoded_len(n: usize) -> usize {
-    (n + 2) / 3 * 4
+    (n * 4 + 2) / 3
 }
 
 /// Encodes `src` as unpadded base64url into `dst`.
@@ -22,7 +22,7 @@ pub const fn encoded_len(n: usize) -> usize {
 /// index out of bounds; a long one would leave trailing zero bytes that
 /// silently corrupt the encoded value.
 pub fn encode(dst: &mut [u8], src: &[u8]) {
-    debug_assert_eq!(dst.len(), encoded_len(src.len()));
+    assert_eq!(dst.len(), encoded_len(src.len()));
 
     let mut di = 0;
     let mut chunks = src.chunks_exact(3);
@@ -65,10 +65,10 @@ mod tests {
     #[test]
     fn encoded_len_matches_ceil_4_3() {
         assert_eq!(encoded_len(0), 0);
-        assert_eq!(encoded_len(1), 4);
-        assert_eq!(encoded_len(2), 4);
+        assert_eq!(encoded_len(1), 2);
+        assert_eq!(encoded_len(2), 3);
         assert_eq!(encoded_len(3), 4);
-        assert_eq!(encoded_len(31), 44);
+        assert_eq!(encoded_len(31), 42);
         assert_eq!(encoded_len(32), 43);
         assert_eq!(encoded_len(33), 44);
     }
@@ -108,12 +108,20 @@ mod tests {
     fn thirty_one_and_thirty_three_bytes() {
         let src31 = [0u8; 31];
         let out31 = encode_to_vec(&src31);
-        assert_eq!(out31.len(), 44);
-        assert_eq!(out31, b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".map(|b| if b == b'=' { b'A' } else { b }));
+        assert_eq!(out31.len(), 42);
+        assert_eq!(out31, vec![b'A'; 42]);
 
         let src33 = [0u8; 33];
         let out33 = encode_to_vec(&src33);
         assert_eq!(out33.len(), 44);
         assert_eq!(out33, b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    }
+
+    #[test]
+    #[should_panic]
+    fn dst_one_byte_too_long_panics() {
+        let src = [0u8; 32];
+        let mut dst = vec![0u8; encoded_len(src.len()) + 1];
+        encode(&mut dst, &src);
     }
 }
