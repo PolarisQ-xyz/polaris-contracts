@@ -88,8 +88,8 @@ use pyth_lazer_stellar_sdk::PythLazerClient;
 use polaris_ctf_math::{
     apply_fee, cpmm_out, cpmm_sell_out, effective_fee_bps as shared_effective_fee_bps,
     sep40::Sep40Client,
-    to_cents, verify_oracle_corroboration, OracleCheckError, OracleFeedConfig, MAX_STALENESS_SECS,
-    MAX_TOLERANCE_BPS,
+    pool_growth, to_cents, verify_oracle_corroboration, OracleCheckError, OracleFeedConfig, PoolGrowth,
+    MAX_FUTURE_SKEW_SECS, MAX_STALENESS_SECS, MAX_TOLERANCE_BPS,
 };
 
 /// Protocol fee ceiling: 1000 bps = 10%. Same figure as `polaris-market`.
@@ -98,6 +98,14 @@ const MAX_FEE_BPS: u32 = 1_000;
 /// seconds of "now" — same figure and same reasoning as `polaris-market`'s
 /// `PRICE_FRESHNESS_WINDOW_SECS`, just checked against the call time
 /// instead of a fixed expiry (there isn't one here).
+///
+/// The bounds are asymmetric on purpose. This window only limits how far
+/// in the *past* a Lazer print may be. The *future* bound is
+/// `polaris_ctf_math::MAX_FUTURE_SKEW_SECS` (60s), the same rule the
+/// Reflector/RedStone legs use. `last_price_at` stores the feed timestamp
+/// and must strictly increase, so allowing a print 300s ahead would let a
+/// single future-dated print block every honest checkpoint with
+/// `StaleCheckpoint` for up to five minutes.
 const PRICE_FRESHNESS_WINDOW_SECS: u64 = 300;
 const BUMP_TO: u32 = 535_680; // ~31 days at 5s/ledger
 const BUMP_THRESHOLD: u32 = 500_000;
@@ -274,6 +282,10 @@ pub struct InitEvent {
     pub admin: Address,
     pub treasury: Address,
     pub collateral: Address,
+    /// Oracle wiring, appended so an indexer can attribute later `chkpt`
+    /// events without a `get_price_oracle` read. `None` when no oracle.
+    pub feed_id: Option<u32>,
+    pub lazer_contract: Option<Address>,
 }
 
 #[contractevent(topics = ["paused"], data_format = "single-value")]
@@ -649,7 +661,13 @@ impl PolarisPerpetual {
             last_price_at: 0,
         };
         save_market(&env, &market);
-        // Leading field unchanged. See `polaris-market`'s `init` event and the
+        // Oracle wiring is appended so an indexer can attribute later
+        // `chkpt` events without a `get_price_oracle` read.
+        let (feed_id, lazer_contract) = match &price_oracle {
+            Some(o) => (Some(o.feed_id), Some(o.lazer_contract.clone())),
+            None => (None, None),
+        };
+        // Leading fields unchanged. See `polaris-market`'s `init` event and the
         // README's "Event schema" section.
         InitEvent {
             initial_liquidity,
@@ -658,6 +676,8 @@ impl PolarisPerpetual {
             admin: market.admin,
             treasury: market.treasury,
             collateral: market.collateral,
+            feed_id,
+            lazer_contract,
         }
         .publish(&env);
         Ok(())
@@ -952,8 +972,18 @@ impl PolarisPerpetual {
         if feed_ts_secs.saturating_add(PRICE_FRESHNESS_WINDOW_SECS) < now {
             return Err(Error::StalePrice);
         }
-        if feed_ts_secs > now.saturating_add(PRICE_FRESHNESS_WINDOW_SECS) {
+        if feed_ts_secs > now.saturating_add(MAX_FUTURE_SKEW_SECS) {
             return Err(Error::FuturePrice);
+        }
+
+        // Monotonicity: `last_price_at` holds the *feed's* timestamp, so a
+        // replay of an older payload (still inside the freshness window)
+        // must not roll the checkpoint backwards. Checked before the
+        // corroboration reads below so a replay is rejected without paying
+        // for them; every step before this point is read-only, so no
+        // outcome changes.
+        if m.last_price_at != 0 && feed_ts_secs <= m.last_price_at {
+            return Err(Error::StaleCheckpoint);
         }
 
         let final_cents = to_cents(price, exponent);
@@ -979,13 +1009,6 @@ impl PolarisPerpetual {
                 OracleCheckError::FutureDated => Error::RedstonePriceFutureDated,
                 OracleCheckError::Divergent => Error::OracleDivergence,
             })?;
-
-        // Monotonicity: `last_price_at` holds the *feed's* timestamp, so a
-        // replay of an older payload (still inside the freshness window)
-        // must not roll the checkpoint backwards.
-        if m.last_price_at != 0 && feed_ts_secs <= m.last_price_at {
-            return Err(Error::StaleCheckpoint);
-        }
 
         m.last_price_cents = final_cents;
         m.last_price_at = feed_ts_secs;
@@ -1122,6 +1145,20 @@ impl PolarisPerpetual {
             return Err(Error::MarketNotOpen);
         }
         Ok(effective_fee_bps(&m))
+    }
+
+    /// Fee growth vs. price effect in the AMM pool: the same breakdown as
+    /// `polaris-market`'s `get_pool_growth`, computed by the same shared
+    /// `polaris_ctf_math::pool_growth`. A perpetual never resolves, so this
+    /// is the treasury's only on-chain view of what the LP position has
+    /// earned before `terminate`. Open only, like `get_price`/`get_fee`:
+    /// returns `MarketNotOpen` after `terminate`.
+    pub fn get_pool_growth(env: Env) -> Result<PoolGrowth, Error> {
+        let m = load_market(&env)?;
+        if m.status != PerpetualStatus::Open {
+            return Err(Error::MarketNotOpen);
+        }
+        Ok(pool_growth(m.pool_yes, m.pool_no, m.initial_liquidity))
     }
 }
 

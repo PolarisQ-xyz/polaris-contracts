@@ -69,6 +69,81 @@ pub fn cpmm_out(reserve_in: i128, reserve_out: i128, effective_in: i128) -> i128
     reserve_out - new_reserve_out
 }
 
+/// Largest number of seconds an oracle print may be dated ahead of ledger
+/// time. Shared by the SEP-40 legs and `polaris-perpetual`'s Lazer
+/// checkpoint bound, so every leg follows one skew rule.
+pub const MAX_FUTURE_SKEW_SECS: u64 = 60;
+
+/// `get_pool_growth()`'s answer to "how much of the AMM pool is fee yield,
+/// and how much is the seed plus price movement?" (#31). Every field is
+/// derived from the contract's existing `pool_yes`/`pool_no`/`initial_liquidity`
+/// on each call. Nothing extra is stored.
+///
+/// Why the split is clean: `buy`/`sell` without a fee would keep the
+/// constant product `k = pool_yes * pool_no` fixed while moving the price.
+/// Up to integer rounding, the fee is the only thing that grows `k`,
+/// because the pool keeps the full input but pays out only against the
+/// fee-reduced `effective_in`. So `sqrt(k)` is a price-independent measure
+/// of depth, and its growth over the seed is fee accrual. What's left in
+/// the pool's marked value is the price-driven part.
+///
+/// Exact identity, in collateral units (integer floors included):
+/// `pool_value == initial_liquidity + fee_growth + price_effect`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct PoolGrowth {
+    /// Seed collateral, which is also each reserve's starting depth.
+    pub initial_liquidity: i128,
+    pub pool_yes: i128,
+    pub pool_no: i128,
+    /// `floor(sqrt(pool_yes * pool_no))`: depth with the price effect
+    /// removed. Equals `initial_liquidity` on a fresh market.
+    pub invariant_liquidity: i128,
+    /// `invariant_liquidity - initial_liquidity`. Fee accrual, plus the
+    /// integer rounding in `cpmm_out`/`cpmm_sell_out`, which can go either
+    /// way by about one unit of `sqrt(k)` per trade. With a nonzero fee the
+    /// fee dominates, so this only goes negative on a market whose fee
+    /// curve is at `0` bps, and then only by that rounding.
+    pub fee_growth: i128,
+    /// The pool's YES + NO shares marked at the current implied price, the
+    /// same price `get_price` reports: `pool_yes * p_yes + pool_no * p_no`
+    /// with `p_yes = pool_no / (pool_yes + pool_no)`, which simplifies to
+    /// `floor(2 * pool_yes * pool_no / (pool_yes + pool_no))`.
+    pub pool_value: i128,
+    /// `pool_value - invariant_liquidity`: the price-driven part. Always
+    /// `<= 0` (a harmonic mean never exceeds the geometric mean). This is
+    /// the AMM's impermanent loss. It is `0` when the price is 50/50, so a
+    /// round trip back to even odds leaves only fee growth.
+    pub price_effect: i128,
+}
+
+/// Pure `PoolGrowth` computation shared by `polaris-market` and
+/// `polaris-perpetual`. Requires `pool_yes, pool_no > 0` and
+/// `pool_yes * pool_no` to fit in `i128`, the same bound `buy`/`sell`
+/// already need. `pool_value` is computed as `2 * q + floor(2 * r / sum)`
+/// where `product = q * sum + r`, which equals `floor(2 * product / sum)`
+/// without ever forming `2 * product` (that could overflow when `product`
+/// is close to `i128::MAX`).
+pub fn pool_growth(pool_yes: i128, pool_no: i128, initial_liquidity: i128) -> PoolGrowth {
+    let product = pool_yes * pool_no;
+    let invariant_liquidity = isqrt(product);
+    let sum = pool_yes + pool_no;
+    let q = product / sum;
+    let r = product % sum;
+    // r < sum, and 2 * q <= sum (harmonic mean <= arithmetic mean), so
+    // neither term can overflow.
+    let pool_value = 2 * q + (2 * r) / sum;
+    PoolGrowth {
+        initial_liquidity,
+        pool_yes,
+        pool_no,
+        invariant_liquidity,
+        fee_growth: invariant_liquidity - initial_liquidity,
+        pool_value,
+        price_effect: pool_value - invariant_liquidity,
+    }
+}
+
 /// Floor integer square root via Newton's method (`n` assumed >= 0).
 pub fn isqrt(n: i128) -> i128 {
     if n < 2 {
@@ -283,5 +358,287 @@ pub mod sep40 {
     pub struct PriceData {
         pub price: i128,
         pub timestamp: u64,
+    }
+}
+
+/// Settle-time corroborating-oracle settings, bundled into one struct
+/// rather than four flat scalars — shared by both contracts' `initialize`,
+/// and by every SEP-40 oracle leg they corroborate against (originally
+/// Reflector-only; RedStone joined as a second, genuinely independent
+/// SEP-40 source using the exact same shape — see `contracts/market`'s
+/// README section for why one struct serves both). Required (not
+/// `Option`) at the type level here; each contract's own `initialize`
+/// decides whether *having* a given leg at all is mandatory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct OracleFeedConfig {
+    pub contract: soroban_sdk::Address,
+    /// This system is XLM-only today (see the vault's fixed-`collateral`
+    /// precedent for this same "one deliberate limitation, stated
+    /// plainly" shape). Different SEP-40 providers key XLM under
+    /// different `Asset` variants — Reflector under
+    /// `Asset::Other(symbol_short!("XLM"))`, RedStone under
+    /// `Asset::Stellar(<native XLM SAC address>)` (confirmed live against
+    /// each provider's real contract) — so the config carries the whole
+    /// variant to construct, not just a bare symbol.
+    pub asset: sep40::Asset,
+    pub max_staleness_secs: u64,
+    /// Maximum accepted divergence between this oracle's price and the
+    /// reference price, in basis points of the **lower of the two prices**
+    /// (both in whole cents): `|reference - oracle| * 10_000 /
+    /// min(|reference|, |oracle|)`, floored. Exactly `tolerance_bps` is
+    /// accepted; `tolerance_bps + 1` is rejected. Using the lower price makes
+    /// the bound symmetric (swapping the two prices gives the same result)
+    /// and conservative (it never measures less than either single-price
+    /// denominator would).
+    pub tolerance_bps: u32,
+}
+
+/// Upper bound on any leg's `max_staleness_secs` (one day). Not a tuning
+/// knob: the staleness comparison adds this to an oracle-supplied
+/// `timestamp`, so an unbounded value could overflow `u64` and trap every
+/// settle. Each contract's `initialize` rejects anything above this.
+pub const MAX_STALENESS_SECS: u64 = 86_400;
+
+/// What can go wrong verifying one corroborating oracle leg against a
+/// reference price — deliberately generic, not per-provider: the caller
+/// (each contract's `settle`/`record_price_checkpoint`) already knows
+/// which leg it just checked, so it maps this to its own typed, per-leg
+/// `Error` variant rather than this shared crate needing contract-specific
+/// error numbering.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OracleCheckError {
+    Unavailable,
+    Stale,
+    DecimalsInvalid,
+    /// The oracle's live `decimals()` no longer matches the value pinned
+    /// at `initialize()` time. Not a hardening nicety — RedStone's own
+    /// SEP-40 wrapper contract documents, on-chain, that its `decimals()`
+    /// returns the *maximum precision across every asset it has
+    /// registered*, not this asset's own precision, and can change if a
+    /// higher-precision feed is added later. Silently trusting a fresh
+    /// `decimals()` on every call would let an unrelated RedStone
+    /// admin action silently corrupt this leg's cents conversion; pinning
+    /// it at `initialize()` and failing closed on drift turns that into a
+    /// safe, detected rejection instead.
+    DecimalsChanged,
+    /// The oracle's `price.timestamp` is further in the future than
+    /// `MAX_FUTURE_SKEW_SECS` allows. Without this upper bound a
+    /// future-dated price would pass the staleness check forever (its
+    /// timestamp only ever looks "fresh"), so a compromised or buggy feed
+    /// could pin a price that never expires.
+    FutureDated,
+    Divergent,
+}
+
+/// How far ahead of `now` a corroborating oracle's `price.timestamp` may be
+/// before it's rejected as future-dated. Oracles stamp prices with their own
+/// clock, which can legitimately run slightly ahead of the ledger's; 60s is
+/// comfortably above that skew while still bounding how long a future-dated
+/// price could otherwise stay "fresh" (see `OracleCheckError::FutureDated`).
+pub const MAX_FUTURE_SKEW_SECS: u64 = 60;
+
+/// Divergence between two prices in basis points of the lower one, floored —
+/// see `OracleFeedConfig::tolerance_bps`. A zero price on either side has no
+/// meaningful ratio and reports 100% (`10_000`).
+fn divergence_bps(a_cents: i128, b_cents: i128) -> i128 {
+    let denominator = core::cmp::min(a_cents.abs(), b_cents.abs());
+    if denominator == 0 {
+        return 10_000;
+    }
+    (a_cents - b_cents).abs() * 10_000 / denominator
+}
+
+/// Verifies one corroborating SEP-40 oracle leg against `reference_cents`
+/// (the already-verified Lazer price) — the exact check
+/// `contracts/market`'s `settle` has always done for its Reflector leg,
+/// generalized so both contracts can run it once per configured leg
+/// (Reflector, RedStone) instead of duplicating the block per provider
+/// per contract.
+pub fn verify_oracle_corroboration(
+    env: &Env,
+    cfg: &OracleFeedConfig,
+    expected_decimals: u32,
+    now: u64,
+    reference_cents: i128,
+) -> Result<(), OracleCheckError> {
+    let client = sep40::Sep40Client::new(env, &cfg.contract);
+    let price = client.lastprice(&cfg.asset).ok_or(OracleCheckError::Unavailable)?;
+    // Saturating, not `+`: `price.timestamp` is oracle-supplied and can sit
+    // near `u64::MAX`, which would otherwise trap the whole call.
+    if price.timestamp.saturating_add(cfg.max_staleness_secs) < now {
+        return Err(OracleCheckError::Stale);
+    }
+    if price.timestamp > now + MAX_FUTURE_SKEW_SECS {
+        return Err(OracleCheckError::FutureDated);
+    }
+    let decimals = client.decimals();
+    if !valid_sep40_decimals(decimals) {
+        return Err(OracleCheckError::DecimalsInvalid);
+    }
+    if decimals != expected_decimals {
+        return Err(OracleCheckError::DecimalsChanged);
+    }
+    let cents = reflector_price_to_cents(price.price, decimals);
+    let divergence_bps = divergence_bps(reference_cents, cents);
+    if divergence_bps > cfg.tolerance_bps as i128 {
+        return Err(OracleCheckError::Divergent);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use soroban_sdk::{contract, contractimpl, symbol_short, testutils::Address as _, Address};
+
+    const BASE: u32 = 100;
+    const MIN: u32 = 30;
+    const SEED: i128 = 1_000_000;
+
+    #[test]
+    fn fee_is_base_at_seed_supply() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, SEED), BASE);
+    }
+
+    #[test]
+    fn fee_decays_toward_min_as_supply_grows() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, 2 * SEED), 65);
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, 10 * SEED), 37);
+    }
+
+    #[test]
+    fn fee_is_base_when_supply_is_zero() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, 0), BASE);
+    }
+
+    #[test]
+    fn fee_is_base_when_supply_is_negative() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, -5), BASE);
+    }
+
+    #[test]
+    fn fee_clamps_to_base_below_seed_supply() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, SEED / 2), BASE);
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, 1), BASE);
+    }
+
+    #[test]
+    fn fee_clamps_to_min_for_huge_supply() {
+        assert_eq!(effective_fee_bps(BASE, MIN, SEED, i128::MAX), MIN);
+        assert_eq!(effective_fee_bps(BASE, MIN, i128::MAX, i128::MAX), MIN);
+    }
+
+    #[test]
+    fn fee_never_exceeds_u32_range() {
+        // `min > base` is a misconfiguration; the empty range collapses to
+        // `base` rather than producing an out-of-range or wrapped value.
+        assert_eq!(effective_fee_bps(MIN, BASE, SEED, SEED), MIN);
+        assert_eq!(effective_fee_bps(u32::MAX, 0, SEED, SEED), u32::MAX);
+    }
+
+    #[test]
+    fn fee_never_traps_when_the_product_overflows() {
+        assert_eq!(effective_fee_bps(100, 30, i128::MAX, i128::MAX), 30);
+        assert_eq!(effective_fee_bps(100, 30, i128::MAX, 1), 100);
+        assert_eq!(effective_fee_bps(1_000, 0, i128::MAX / 1_000, 1), 1_000);
+        assert_eq!(effective_fee_bps(1_000, 0, i128::MAX / 1_000 + 1, i128::MAX), 0);
+        assert_eq!(effective_fee_bps(31, 30, i128::MAX, 1), 31);
+    }
+
+    #[test]
+    fn fee_curve_is_unchanged_for_realistic_inputs() {
+        for (base, min) in [(100u32, 30u32), (1_000, 0), (100, 20), (50, 50), (0, 0)] {
+            for seed in [1i128, 10_000, 10_000_000, 1_000_000_000_000_000_000] {
+                for (num, den) in [(1i128, 1i128), (3, 2), (2, 1), (10, 1), (1_000_000, 1)] {
+                    let supply = seed * num / den;
+                    let expected = min as i128 + (base - min) as i128 * seed / supply;
+                    assert_eq!(effective_fee_bps(base, min, seed, supply) as i128, expected);
+                }
+            }
+        }
+    }
+
+    #[contract]
+    struct FixedOracle;
+
+    #[contractimpl]
+    impl FixedOracle {
+        pub fn set(env: Env, cents: i128) {
+            env.storage().instance().set(&symbol_short!("px"), &cents);
+        }
+        pub fn lastprice(env: Env, _asset: sep40::Asset) -> Option<sep40::PriceData> {
+            let price = env.storage().instance().get(&symbol_short!("px"))?;
+            Some(sep40::PriceData { price, timestamp: 1_000 })
+        }
+        pub fn decimals(_env: Env) -> u32 {
+            2
+        }
+    }
+
+    fn corroborate(reference: i128, oracle: i128, tolerance_bps: u32) -> Result<(), OracleCheckError> {
+        let env = Env::default();
+        let contract = env.register(FixedOracle, ());
+        FixedOracleClient::new(&env, &contract).set(&oracle);
+        let cfg = OracleFeedConfig {
+            contract,
+            asset: sep40::Asset::Stellar(Address::generate(&env)),
+            max_staleness_secs: 600,
+            tolerance_bps,
+        };
+        verify_oracle_corroboration(&env, &cfg, 2, 1_000, reference)
+    }
+
+    #[test]
+    fn divergence_boundary_is_the_same_in_both_directions() {
+        // Lower price 10_000 cents, so one cent is exactly one bps.
+        for tolerance in [1u32, 150, 1_000] {
+            let at = 10_000 + tolerance as i128;
+            assert_eq!(corroborate(at, 10_000, tolerance), Ok(()));
+            assert_eq!(corroborate(10_000, at, tolerance), Ok(()));
+            assert_eq!(corroborate(at + 1, 10_000, tolerance), Err(OracleCheckError::Divergent));
+            assert_eq!(corroborate(10_000, at + 1, tolerance), Err(OracleCheckError::Divergent));
+        }
+    }
+
+    #[test]
+    fn divergence_is_symmetric_and_zero_is_divergent() {
+        assert_eq!(divergence_bps(10_000, 9_853), 149);
+        assert_eq!(divergence_bps(9_853, 10_000), 149);
+        assert_eq!(corroborate(0, 100, 1_000), Err(OracleCheckError::Divergent));
+        assert_eq!(corroborate(100, 0, 1_000), Err(OracleCheckError::Divergent));
+    }
+}
+
+#[cfg(test)]
+mod pool_growth_tests {
+    use super::*;
+
+    #[test]
+    fn fresh_pool_has_no_growth() {
+        let g = pool_growth(1_000, 1_000, 1_000);
+        assert_eq!(g.invariant_liquidity, 1_000);
+        assert_eq!(g.pool_value, 1_000);
+        assert_eq!(g.fee_growth, 0);
+        assert_eq!(g.price_effect, 0);
+    }
+
+    #[test]
+    fn identity_holds_and_matches_naive_formula() {
+        let g = pool_growth(1_500, 700, 1_000);
+        assert_eq!(g.pool_value, 2 * 1_500 * 700 / (1_500 + 700));
+        assert_eq!(g.pool_value, g.initial_liquidity + g.fee_growth + g.price_effect);
+        assert!(g.price_effect <= 0);
+    }
+
+    #[test]
+    fn product_near_i128_max_does_not_overflow() {
+        // `pool_yes * pool_no` fits in i128, but `2 * product` would not.
+        let a: i128 = 1 << 62;
+        let b: i128 = (1 << 63) - 1;
+        assert!(a.checked_mul(b).unwrap().checked_mul(2).is_none());
+        let g = pool_growth(a, b, 1);
+        assert!(g.pool_value > 0);
+        assert!(g.pool_value <= g.invariant_liquidity);
     }
 }
