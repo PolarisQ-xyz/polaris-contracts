@@ -74,11 +74,12 @@
 //! are rejected (`FuturePrice`) even though they are fresher — accepting
 //! them would let the caller pick any print in `[expiry, expiry + 300s]`
 //! and settle on whichever side of the strike they hold. `settle_via_reflector`
-//! enforces the identical bound on Reflector's `lastprice` timestamp.
+//! reads Reflector's print at the last resolution boundary `<= expiry` (SEP-40
+//! `price(asset, timestamp)`) and enforces the identical bound on it.
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Bytes, Env,
-    Symbol,
+    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token, Address,
+    Bytes, Env, Symbol,
 };
 
 use pyth_lazer_stellar_sdk::PythLazerClient;
@@ -92,15 +93,11 @@ mod events;
 use polaris_ctf_math::{
     apply_fee, cpmm_out, cpmm_sell_out, effective_fee_bps as shared_effective_fee_bps, isqrt, reflector_price_to_cents,
     sep40::Sep40Client, to_cents, verify_oracle_corroboration, OracleCheckError, OracleFeedConfig,
-    MAX_STALENESS_SECS,
+    MAX_STALENESS_SECS, MAX_TOLERANCE_BPS,
 };
 
 /// Protocol fee ceiling: 1000 bps = 10%.
 const MAX_FEE_BPS: u32 = 1_000;
-/// Oracle corroboration tolerance ceiling: 1000 bps = 10%. A tolerance at or
-/// above 10_000 bps would accept any divergence at all, silently disabling
-/// the second-oracle cross-check; 0 would reject every price outright.
-const MAX_TOLERANCE_BPS: u32 = 1_000;
 /// Settlement price must be timestamped within this many seconds of expiry.
 ///
 /// Asymmetric on purpose (see the README's settlement section): a print
@@ -119,6 +116,9 @@ const PRICE_FRESHNESS_WINDOW_SECS: u64 = 300;
 /// their sum representable with room to spare.
 const MAX_EXPIRY: u64 = u64::MAX / 2;
 const MAX_GRACE_PERIOD: u64 = u64::MAX / 2;
+/// How long a pending admin proposal stays acceptable. Mirrors
+/// `polaris-vault`'s `ADMIN_PROPOSAL_TTL_SECS` (#153).
+const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 /// Instance/persistent storage TTL bump (ledgers), applied on every write.
 const BUMP_TO: u32 = 535_680; // ~31 days at 5s/ledger
 const BUMP_THRESHOLD: u32 = 500_000;
@@ -145,8 +145,7 @@ pub enum Error {
     MarketSettledOrCancelled = 9,
     /// `buy`/`sell` after `expiry` on a market that is still `Open`, i.e.
     /// waiting for `settle`/`settle_via_reflector` (or, past the grace
-    /// period, `cancel`). `split`/`merge` stay available until it is
-    /// finalized. Was `TradingClosed` before #58 (same code, `10`).
+    /// period, `cancel`). Also returned by `split`/`merge` after `expiry`. Was `TradingClosed` before #58 (same code, `10`).
     ///
     /// Not to be confused with `MarketSettledOrCancelled`, where the
     /// market is already finalized.
@@ -243,6 +242,20 @@ pub enum Error {
     ReflectorPriceFutureDated = 40,
     /// RedStone leg's equivalent of `ReflectorPriceFutureDated`.
     RedstonePriceFutureDated = 41,
+    /// `accept_admin` after the proposal's `ADMIN_PROPOSAL_TTL_SECS` window
+    /// has closed. The proposer must call `propose_admin` again.
+    ProposalExpired = 42,
+    /// `set_fee_curve` would have raised either bound of the fee curve. The
+    /// curve can only be lowered after trading has started (#42).
+    FeeIncreaseNotAllowed = 43,
+}
+
+/// A pending admin rotation. Stored under `DataKey::PendingAdminProposal`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct PendingAdmin {
+    pub proposed: Address,
+    pub expires_at: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -420,11 +433,16 @@ pub enum DataKey {
     /// additive for old and new instances alike. See #4's identical
     /// reasoning for `vault`'s `PendingAdmin` key.
     Paused,
-    /// Set only between a `propose_admin` and the matching `accept_admin` —
-    /// absent the rest of the time. Own key, not a `Market` field, for the
-    /// same additive-only reason as `Paused` above; mirrors `polaris-vault`'s
-    /// `PendingAdmin` (#4, ported here by #86).
-    PendingAdmin,
+    /// Set only between a `propose_admin` and the matching `accept_admin` (or
+    /// `cancel_admin_proposal`) — absent the rest of the time. Own key, not a
+    /// `Market` field, for the same additive-only reason as `Paused` above;
+    /// mirrors `polaris-vault`'s `PendingAdmin` (#4, ported here by #86).
+    ///
+    /// Deliberately a new key rather than the old bare-`Address` `PendingAdmin`
+    /// key: reading a stored `Address` back as `PendingAdmin` struct would
+    /// trap. An old instance's pending `Address` is therefore orphaned on
+    /// upgrade, which fails safe — the admin just proposes again.
+    PendingAdminProposal,
 }
 
 fn touch(env: &Env) {
@@ -522,6 +540,125 @@ fn set_reserve(m: &mut Market, side: Prediction, new_value: i128) {
         Prediction::Yes => m.pool_yes = new_value,
         Prediction::No => m.pool_no = new_value,
     }
+}
+
+/// Guards shared by `buy`/`sell` and their `preview_*` twins: the market must
+/// be open, before expiry, and `amount` must be positive.
+fn check_tradable(env: &Env, m: &Market, amount: i128) -> Result<(), Error> {
+    if m.status != MarketStatus::Open {
+        return Err(Error::MarketSettledOrCancelled);
+    }
+    if env.ledger().timestamp() >= m.expiry {
+        return Err(Error::MarketExpiredAwaitingSettlement);
+    }
+    if amount <= 0 {
+        return Err(Error::InvalidAmount);
+    }
+    Ok(())
+}
+
+/// Swap bonus `amount_out` for splitting `collateral_amount` and selling the
+/// unwanted side into `prediction`, after the single-trade depth cap.
+///
+/// The depth cap is not just a slippage nicety: cpmm_out's integer floor
+/// division lets a large enough trade against a shallow pool claim nearly the
+/// whole reserve — a 10.1 XLM buy against a 10_000-stroop seeded pool once
+/// drained it from 10_000 down to 1 in this build's own test suite.
+/// `min_shares_out` doesn't catch this (the caller can set it to 0, and did,
+/// by default); the contract needs its own floor.
+fn quote_buy_out(m: &Market, prediction: Prediction, collateral_amount: i128) -> Result<i128, Error> {
+    let (reserve_in, reserve_out) = reserves(m, prediction.other());
+    let effective_in = apply_fee(collateral_amount, effective_fee_bps(m));
+    let amount_out = cpmm_out(reserve_in, reserve_out, effective_in);
+    if amount_out * 2 >= reserve_out {
+        return Err(Error::PoolDepthExceeded);
+    }
+    Ok(amount_out)
+}
+
+/// Collateral paid out for selling `shares_in` of `prediction`, after the
+/// same depth cap as `quote_buy_out`, applied to the opposite side's pool —
+/// the one this trade only ever *decreases*.
+fn quote_sell_out(m: &Market, prediction: Prediction, shares_in: i128) -> Result<i128, Error> {
+    let (reserve_in, reserve_out) = reserves(m, prediction);
+    let effective_in = apply_fee(shares_in, effective_fee_bps(m));
+    let collateral_out = cpmm_sell_out(reserve_in, reserve_out, effective_in);
+    if collateral_out * 2 >= reserve_out {
+        return Err(Error::PoolDepthExceeded);
+    }
+    Ok(collateral_out)
+}
+
+// Event payloads. Topic names are the snake_cased struct names and data is a
+// positional tuple (`data_format = "vec"`), so the wire shape is unchanged and
+// still matches the README's "Event schema" table — indexers see no difference.
+
+/// `split, user` -> `(amount, total_supply)`.
+#[contractevent(data_format = "vec")]
+pub struct Split {
+    #[topic]
+    pub user: Address,
+    pub amount: i128,
+    pub total_supply: i128,
+}
+
+/// `merge, user` -> `(amount, total_supply)`.
+#[contractevent(data_format = "vec")]
+pub struct Merge {
+    #[topic]
+    pub user: Address,
+    pub amount: i128,
+    pub total_supply: i128,
+}
+
+/// `buy, user, prediction` -> `(collateral_in, bonus_shares, fee_bps, pool_yes, pool_no, total_supply)`.
+#[contractevent(data_format = "vec")]
+pub struct Buy {
+    #[topic]
+    pub user: Address,
+    #[topic]
+    pub prediction: Prediction,
+    pub collateral_in: i128,
+    pub bonus_shares: i128,
+    pub fee_bps: u32,
+    pub pool_yes: i128,
+    pub pool_no: i128,
+    pub total_supply: i128,
+}
+
+/// `sell, user, prediction` -> `(shares_in, collateral_out, fee_bps, pool_yes, pool_no, total_supply)`.
+#[contractevent(data_format = "vec")]
+pub struct Sell {
+    #[topic]
+    pub user: Address,
+    #[topic]
+    pub prediction: Prediction,
+    pub shares_in: i128,
+    pub collateral_out: i128,
+    pub fee_bps: u32,
+    pub pool_yes: i128,
+    pub pool_no: i128,
+    pub total_supply: i128,
+}
+
+/// `settle` -> `(status, final_price_cents, source, price_ts, treasury, swept_yes, swept_no)`.
+#[contractevent(data_format = "vec")]
+pub struct Settle {
+    pub status: MarketStatus,
+    pub final_cents: i128,
+    pub source: SettlementSource,
+    pub price_ts: u64,
+    pub treasury: Address,
+    pub swept_yes: i128,
+    pub swept_no: i128,
+}
+
+/// `cancel` -> `(treasury, swept_yes, swept_no)`.
+#[contractevent(data_format = "vec")]
+pub struct Cancel {
+    pub treasury: Address,
+    pub swept_yes: i128,
+    pub swept_no: i128,
 }
 
 #[contract]
@@ -673,7 +810,7 @@ impl PolarisMarket {
         }
         // Fail closed at init, not at first settle: an oracle that has no
         // price for the configured asset can never settle this market.
-        if reflector_client.lastprice(reflector.asset.clone()).is_none() {
+        if reflector_client.lastprice(&reflector.asset).is_none() {
             return Err(Error::ReflectorPriceUnavailable);
         }
 
@@ -688,7 +825,7 @@ impl PolarisMarket {
                 return Err(Error::InvalidRedstoneConfig);
             }
             let redstone_decimals_at_init = redstone_client.decimals();
-            if redstone_client.lastprice(cfg.asset.clone()).is_none() {
+            if redstone_client.lastprice(&cfg.asset).is_none() {
                 return Err(Error::RedstonePriceUnavailable);
             }
             if !(2..=30).contains(&redstone_decimals_at_init) {
@@ -761,7 +898,7 @@ impl PolarisMarket {
     /// waiting for natural expiry.
     pub fn pause(env: Env) -> Result<(), Error> {
         let m = load_market(&env)?;
-        require_admin(&env, &m.admin)?;
+        m.admin.require_auth();
         env.storage().instance().set(&DataKey::Paused, &true);
         touch(&env);
         events::Paused {}.publish(&env);
@@ -770,7 +907,7 @@ impl PolarisMarket {
 
     pub fn unpause(env: Env) -> Result<(), Error> {
         let m = load_market(&env)?;
-        require_admin(&env, &m.admin)?;
+        m.admin.require_auth();
         env.storage().instance().set(&DataKey::Paused, &false);
         touch(&env);
         events::Unpaused {}.publish(&env);
@@ -790,7 +927,11 @@ impl PolarisMarket {
     /// harmless and reversible (just propose again).
     pub fn propose_admin(env: Env, current_admin: Address, proposed: Address) -> Result<(), Error> {
         require_admin(&env, &current_admin)?;
-        env.storage().instance().set(&DataKey::PendingAdmin, &proposed);
+        let expires_at = env.ledger().timestamp() + ADMIN_PROPOSAL_TTL_SECS;
+        env.storage().instance().set(
+            &DataKey::PendingAdminProposal,
+            &PendingAdmin { proposed: proposed.clone(), expires_at },
+        );
         touch(&env);
         events::Propose { proposed: proposed.clone() }.publish(&env);
         Ok(())
@@ -802,30 +943,68 @@ impl PolarisMarket {
     /// proves the new key is live, held, and able to sign before it becomes
     /// the only key that can pause/unpause.
     pub fn accept_admin(env: Env, new_admin: Address) -> Result<(), Error> {
-        let pending: Address = env
+        let pending: PendingAdmin = env
             .storage()
             .instance()
-            .get(&DataKey::PendingAdmin)
+            .get(&DataKey::PendingAdminProposal)
             .ok_or(Error::NoPendingAdmin)?;
-        if pending != new_admin {
+        if pending.proposed != new_admin {
             return Err(Error::Unauthorized);
         }
         new_admin.require_auth();
+        // An `Err` return reverts this invocation's writes, so the stale
+        // proposal stays in storage. It is inert, and `propose_admin` overwrites it.
+        if env.ledger().timestamp() > pending.expires_at {
+            return Err(Error::ProposalExpired);
+        }
         let mut m = load_market(&env)?;
         m.admin = new_admin.clone();
         save_market(&env, &m);
-        env.storage().instance().remove(&DataKey::PendingAdmin);
+        env.storage().instance().remove(&DataKey::PendingAdminProposal);
         touch(&env);
         events::NewAdmin { new_admin }.publish(&env);
         Ok(())
     }
 
     pub fn get_pending_admin(env: Env) -> Option<Address> {
-        env.storage().instance().get(&DataKey::PendingAdmin)
+        env.storage()
+            .instance()
+            .get::<_, PendingAdmin>(&DataKey::PendingAdminProposal)
+            .map(|p| p.proposed)
     }
 
     pub fn get_admin(env: Env) -> Result<Address, Error> {
         Ok(load_market(&env)?.admin)
+    }
+
+    /// Admin-gated, **decrease-only** fee-curve adjustment (#42). Either bound
+    /// may be lowered, never raised. With `r = initial_liquidity / total_supply`
+    /// in `(0, 1]` the fee is `min + floor((base - min) * r)`, which is
+    /// non-decreasing in both bounds even with floor rounding. So lowering both
+    /// can never charge any trade more than the old curve did at the same
+    /// `total_supply`. Raising a bound could add a house edge after people had
+    /// already traded. Emits `fee_set` with `(old_base, old_min, new_base, new_min)`.
+    /// `Open` only: once the market has resolved or been cancelled there is
+    /// no curve left to adjust.
+    pub fn set_fee_curve(env: Env, base_fee_bps: u32, min_fee_bps: u32) -> Result<(), Error> {
+        let mut m = load_market(&env)?;
+        require_admin(&env, &m.admin)?;
+        if m.status != MarketStatus::Open {
+            return Err(Error::MarketSettledOrCancelled);
+        }
+        if min_fee_bps > base_fee_bps {
+            return Err(Error::InvalidFeeBps);
+        }
+        if base_fee_bps > m.base_fee_bps || min_fee_bps > m.min_fee_bps {
+            return Err(Error::FeeIncreaseNotAllowed);
+        }
+        let (old_base, old_min) = (m.base_fee_bps, m.min_fee_bps);
+        m.base_fee_bps = base_fee_bps;
+        m.min_fee_bps = min_fee_bps;
+        save_market(&env, &m);
+        env.events()
+            .publish((symbol_short!("fee_set"),), (old_base, old_min, base_fee_bps, min_fee_bps));
+        Ok(())
     }
 
     /// Lock `amount` collateral, mint `amount` YES + `amount` NO to `user`.
@@ -834,6 +1013,9 @@ impl PolarisMarket {
         let mut m = load_market(&env)?;
         if m.status != MarketStatus::Open {
             return Err(Error::MarketSettledOrCancelled);
+        }
+        if env.ledger().timestamp() >= m.expiry {
+            return Err(Error::MarketExpiredAwaitingSettlement);
         }
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -858,6 +1040,9 @@ impl PolarisMarket {
         let mut m = load_market(&env)?;
         if m.status != MarketStatus::Open {
             return Err(Error::MarketSettledOrCancelled);
+        }
+        if env.ledger().timestamp() >= m.expiry {
+            return Err(Error::MarketExpiredAwaitingSettlement);
         }
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -891,34 +1076,15 @@ impl PolarisMarket {
             return Err(Error::Paused);
         }
         let mut m = load_market(&env)?;
-        if m.status != MarketStatus::Open {
-            return Err(Error::MarketSettledOrCancelled);
-        }
-        if env.ledger().timestamp() >= m.expiry {
-            return Err(Error::MarketExpiredAwaitingSettlement);
-        }
-        if collateral_amount <= 0 {
-            return Err(Error::InvalidAmount);
+        check_tradable(&env, &m, collateral_amount)?;
+        let amount_out = quote_buy_out(&m, prediction, collateral_amount)?;
+        if amount_out < min_shares_out {
+            return Err(Error::SlippageExceeded);
         }
 
         let unwanted = prediction.other();
         let (reserve_in, reserve_out) = reserves(&m, unwanted);
         let fee_bps = effective_fee_bps(&m);
-        let effective_in = apply_fee(collateral_amount, fee_bps);
-        let amount_out = cpmm_out(reserve_in, reserve_out, effective_in);
-        // Cap single-trade impact to half the reserve being drawn from. Not
-        // just a slippage nicety: cpmm_out's integer floor division lets a
-        // large enough trade against a shallow pool claim nearly the whole
-        // reserve — a 10.1 XLM buy against a 10_000-stroop seeded pool once
-        // drained it from 10_000 down to 1 in this build's own test suite.
-        // `min_shares_out` doesn't catch this (the caller can set it to 0,
-        // and did, by default); the contract needs its own floor.
-        if amount_out * 2 >= reserve_out {
-            return Err(Error::PoolDepthExceeded);
-        }
-        if amount_out < min_shares_out {
-            return Err(Error::SlippageExceeded);
-        }
 
         token::Client::new(&env, &m.collateral).transfer(
             &user,
@@ -967,34 +1133,19 @@ impl PolarisMarket {
             return Err(Error::Paused);
         }
         let mut m = load_market(&env)?;
-        if m.status != MarketStatus::Open {
-            return Err(Error::MarketSettledOrCancelled);
-        }
-        if env.ledger().timestamp() >= m.expiry {
-            return Err(Error::MarketExpiredAwaitingSettlement);
-        }
-        if shares_in <= 0 {
-            return Err(Error::InvalidAmount);
-        }
+        check_tradable(&env, &m, shares_in)?;
         if balance_of(&env, prediction, &user) < shares_in {
             return Err(Error::InsufficientBalance);
+        }
+
+        let collateral_out = quote_sell_out(&m, prediction, shares_in)?;
+        if collateral_out <= 0 || collateral_out < min_collateral_out {
+            return Err(Error::SlippageExceeded);
         }
 
         let opposite = prediction.other();
         let (reserve_in, reserve_out) = reserves(&m, prediction);
         let fee_bps = effective_fee_bps(&m);
-        let effective_in = apply_fee(shares_in, fee_bps);
-        let collateral_out = cpmm_sell_out(reserve_in, reserve_out, effective_in);
-        // Same reserve-depth cap as `buy`, against the same reserve
-        // (`reserve_out`, the opposite side's pool — the one this trade only
-        // ever *decreases*, unlike `reserve_in` which is inflated by
-        // `shares_in` first and so has more headroom).
-        if collateral_out * 2 >= reserve_out {
-            return Err(Error::PoolDepthExceeded);
-        }
-        if collateral_out <= 0 || collateral_out < min_collateral_out {
-            return Err(Error::SlippageExceeded);
-        }
 
         debit(&env, prediction, &user, shares_in)?;
         set_reserve(&mut m, prediction, reserve_in + shares_in - collateral_out);
@@ -1020,6 +1171,38 @@ impl PolarisMarket {
         }
         .publish(&env);
         Ok(collateral_out)
+    }
+
+    /// Read-only: the value `buy(_, prediction, collateral_amount, _)` would
+    /// return right now — `collateral_amount` plus the swap bonus — or the
+    /// same error it would fail with (paused, not open, expired, non-positive
+    /// amount, pool depth). No auth, no state change. Frontends can use this
+    /// instead of reimplementing the CPMM/fee math.
+    ///
+    /// Excludes `buy`'s `min_shares_out` slippage check, which is caller input.
+    pub fn preview_buy(env: Env, prediction: Prediction, collateral_amount: i128) -> Result<i128, Error> {
+        if is_paused(&env) {
+            return Err(Error::Paused);
+        }
+        let m = load_market(&env)?;
+        check_tradable(&env, &m, collateral_amount)?;
+        let amount_out = quote_buy_out(&m, prediction, collateral_amount)?;
+        Ok(collateral_amount + amount_out)
+    }
+
+    /// Read-only: the collateral `sell(_, prediction, shares_in, _)` would
+    /// return right now, or the same error it would fail with. A `0` result
+    /// means the sell would revert with `SlippageExceeded`.
+    ///
+    /// Excludes the caller's balance check (`InsufficientBalance`), because
+    /// this takes no user, and `min_collateral_out`, which is caller input.
+    pub fn preview_sell(env: Env, prediction: Prediction, shares_in: i128) -> Result<i128, Error> {
+        if is_paused(&env) {
+            return Err(Error::Paused);
+        }
+        let m = load_market(&env)?;
+        check_tradable(&env, &m, shares_in)?;
+        quote_sell_out(&m, prediction, shares_in)
     }
 
     /// Move a share balance between addresses — the tradability primitive.
@@ -1056,8 +1239,8 @@ impl PolarisMarket {
     pub fn settle(env: Env, payload: Bytes) -> Result<(), Error> {
         let mut m = load_market(&env)?;
         Self::check_settlement_ready(&env, &m)?;
-        let final_cents = Self::lazer_settlement_price(&env, &m, &payload)?;
-        Self::finalize_settlement(&env, &mut m, final_cents, SettlementSource::Lazer);
+        let (final_cents, price_ts) = Self::lazer_settlement_price(&env, &m, &payload)?;
+        Self::finalize_settlement(&env, &mut m, final_cents, price_ts, SettlementSource::Lazer);
         Ok(())
     }
 
@@ -1071,7 +1254,7 @@ impl PolarisMarket {
         let m = load_market(&env)?;
         Self::check_settlement_ready(&env, &m)?;
         Ok(SettlementPreview::new(
-            Self::lazer_settlement_price(&env, &m, &payload)?,
+            Self::lazer_settlement_price(&env, &m, &payload)?.0,
             m.strike_price,
         ))
     }
@@ -1082,7 +1265,7 @@ impl PolarisMarket {
         let m = load_market(&env)?;
         Self::check_settlement_ready(&env, &m)?;
         Ok(SettlementPreview::new(
-            Self::reflector_settlement_price(&env, &m)?,
+            Self::reflector_settlement_price(&env, &m)?.0,
             m.strike_price,
         ))
     }
@@ -1099,9 +1282,10 @@ impl PolarisMarket {
     }
 
     /// Lazer verification + freshness + all corroboration legs, extracted
-    /// verbatim from `settle`. Returns the would-be final price in cents;
-    /// mutation happens only in `finalize_settlement`.
-    fn lazer_settlement_price(env: &Env, m: &Market, payload: &Bytes) -> Result<i128, Error> {
+    /// verbatim from `settle`. Returns the would-be final price in cents and
+    /// the timestamp (unix seconds) of the print it came from; mutation
+    /// happens only in `finalize_settlement`.
+    fn lazer_settlement_price(env: &Env, m: &Market, payload: &Bytes) -> Result<(i128, u64), Error> {
         let now = env.ledger().timestamp();
         let client = PythLazerClient::new(env, &m.lazer_contract);
         let verified = client
@@ -1124,7 +1308,7 @@ impl PolarisMarket {
         if feed_ts_secs.saturating_add(PRICE_FRESHNESS_WINDOW_SECS) < m.expiry {
             return Err(Error::StalePrice);
         }
-        if feed_ts_secs > m.expiry.saturating_add(PRICE_FRESHNESS_WINDOW_SECS) {
+        if feed_ts_secs > m.expiry {
             return Err(Error::FuturePrice);
         }
 
@@ -1150,7 +1334,7 @@ impl PolarisMarket {
                 .map_err(Self::map_redstone_error)?;
         }
 
-        Ok(final_cents)
+        Ok((final_cents, feed_ts_secs))
     }
 
     /// A second, independent settlement path for when no Pyth Lazer
@@ -1175,37 +1359,36 @@ impl PolarisMarket {
     pub fn settle_via_reflector(env: Env) -> Result<(), Error> {
         let mut m = load_market(&env)?;
         Self::check_settlement_ready(&env, &m)?;
-        let final_cents = Self::reflector_settlement_price(&env, &m)?;
-        Self::finalize_settlement(&env, &mut m, final_cents, SettlementSource::Reflector);
+        let (final_cents, price_ts) = Self::reflector_settlement_price(&env, &m)?;
+        Self::finalize_settlement(&env, &mut m, final_cents, price_ts, SettlementSource::Reflector);
         Ok(())
     }
 
     /// Reflector read + freshness + decimals-pin + RedStone corroboration,
     /// extracted verbatim from `settle_via_reflector`. Returns the would-be
     /// final price in cents; no state is touched until `finalize_settlement`.
-    fn reflector_settlement_price(env: &Env, m: &Market) -> Result<i128, Error> {
+    fn reflector_settlement_price(env: &Env, m: &Market) -> Result<(i128, u64), Error> {
         let now = env.ledger().timestamp();
         let client = Sep40Client::new(env, &m.reflector.contract);
-        let price = client.lastprice(&m.reflector.asset).ok_or(Error::ReflectorPriceUnavailable)?;
-        // Saturating, not `+`: `price.timestamp` is oracle-supplied and can
-        // sit near `u64::MAX`, which would otherwise trap the whole call.
-        if price.timestamp.saturating_add(m.reflector.max_staleness_secs) < now {
-            return Err(Error::ReflectorPriceStale);
+        // Read the last resolution boundary at or before expiry, not
+        // `lastprice`: once the first post-expiry print lands, `lastprice`
+        // is newer than expiry and could never settle the market again.
+        let resolution = client.resolution() as u64;
+        if resolution == 0 {
+            return Err(Error::ReflectorPriceUnavailable);
         }
+        let boundary = m.expiry - m.expiry % resolution;
+        let price = client.price(&m.reflector.asset, &boundary).ok_or(Error::StalePrice)?;
         if price.timestamp > now + polaris_ctf_math::MAX_FUTURE_SKEW_SECS {
             return Err(Error::ReflectorPriceFutureDated);
         }
-        // Same "timestamped near expiry, not just not-stale-right-now"
-        // bound the Lazer path enforces via PRICE_FRESHNESS_WINDOW_SECS —
-        // a price that's merely within max_staleness_secs of `now` could
-        // still predate `expiry` by an unbounded amount if settle() is
-        // called long after expiry on a stalled feed.
+        // Freshness is judged against expiry, not `now`: the print is the
+        // one the market closed at, and settle may legitimately run long
+        // after expiry (up to the grace period). Saturating, not `+`, since
+        // `price.timestamp` is oracle-supplied.
         if price.timestamp.saturating_add(PRICE_FRESHNESS_WINDOW_SECS) < m.expiry {
             return Err(Error::StalePrice);
         }
-        // Upper bound mirroring the Lazer path exactly: a price timestamped
-        // after expiry is not a settlement price for this market, so reject
-        // it rather than settling on a post-expiry print the caller chose.
         if price.timestamp > m.expiry {
             return Err(Error::FuturePrice);
         }
@@ -1225,7 +1408,7 @@ impl PolarisMarket {
                 .map_err(Self::map_redstone_error)?;
         }
 
-        Ok(final_cents)
+        Ok((final_cents, price.timestamp))
     }
 
     /// Maps the optional RedStone leg's `OracleCheckError` to this
@@ -1250,6 +1433,7 @@ impl PolarisMarket {
         env: &Env,
         m: &mut Market,
         final_cents: i128,
+        price_ts: u64,
         source: SettlementSource,
     ) {
         m.final_price = final_cents;
@@ -1293,6 +1477,12 @@ impl PolarisMarket {
     }
 
     /// Redeem `user`'s position after resolution or cancellation.
+    ///
+    /// Known, accepted dust (#6): in the `Cancelled` branch the payout is
+    /// `(by + bn) / 2` with floor division, so an odd `by + bn` strands 1
+    /// stroop per redemption in the contract. `total_supply` is reduced by
+    /// the payout, so the stranded stroop is never owed to anyone and never
+    /// causes insolvency; there is deliberately no sweep entrypoint.
     pub fn redeem(env: Env, user: Address) -> Result<i128, Error> {
         user.require_auth();
         let mut m = load_market(&env)?;
@@ -1339,7 +1529,10 @@ impl PolarisMarket {
             }
         };
 
-        if payout <= 0 {
+        // A caller with no shares at all is an error. A caller holding only
+        // losing shares succeeds with payout 0: their balances are cleared
+        // above and must persist, which an error would roll back.
+        if by == 0 && bn == 0 {
             return Err(Error::NothingToRedeem);
         }
 
@@ -1425,7 +1618,7 @@ impl PolarisMarket {
         }
         let product = m.pool_yes * m.pool_no;
         let invariant_liquidity = isqrt(product);
-        let pool_value = 2 * product / (m.pool_yes + m.pool_no);
+        let pool_value = pool_value_from(product, m.pool_yes + m.pool_no);
         Ok(PoolGrowth {
             initial_liquidity: m.initial_liquidity,
             pool_yes: m.pool_yes,
@@ -1437,6 +1630,19 @@ impl PolarisMarket {
         })
     }
 }
+
+/// `2 * product / sum` without forming `2 * product`, which overflows for
+/// `product > i128::MAX / 2` even though `product` itself fits. Writing
+/// `product = q * sum + r` gives `floor(2 * product / sum) = 2q + floor(2r / sum)`
+/// exactly, and `r < sum` keeps `2r` far below `i128::MAX` for any real pool.
+fn pool_value_from(product: i128, sum: i128) -> i128 {
+    let q = product / sum;
+    let r = product % sum;
+    2 * q + 2 * r / sum
+}
+
+#[cfg(test)]
+mod test_valreb_pool_growth;
 
 #[cfg(test)]
 mod test;

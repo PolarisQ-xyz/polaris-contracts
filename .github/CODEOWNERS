@@ -1,0 +1,17 @@
+# CODEOWNERS for funds-critical paths.
+# Note: branch protection must enable "Require review from Code Owners" for these to be enforced.
+
+# Funds-critical contract entrypoints
+contracts/*/src/lib.rs @maintainers
+
+# CTF math library
+contracts/ctf-math/ @maintainers
+
+# Smart wallet contracts
+contracts/smart-wallet*/ @maintainers
+
+# CI workflows
+.github/workflows/ @maintainers
+
+# Deployment and verification scripts
+scripts/ @maintainers

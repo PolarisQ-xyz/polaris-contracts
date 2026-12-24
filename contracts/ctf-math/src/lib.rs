@@ -27,6 +27,12 @@ pub const BUMP_TO: u32 = 535_680;
 /// Threshold below which a persistent entry is considered due for a bump.
 pub const BUMP_THRESHOLD: u32 = 500_000;
 
+/// Oracle corroboration tolerance ceiling: 1000 bps = 10%. A tolerance at or
+/// above 10_000 bps would accept any divergence at all, silently disabling
+/// the second-oracle cross-check; 0 would reject every price outright.
+/// Shared by market, perpetual and `tools/oracle-config`.
+pub const MAX_TOLERANCE_BPS: u32 = 1_000;
+
 /// Valid `decimals` range for a SEP-40 oracle feed, derived from the
 /// conversion math in [`reflector_price_to_cents`]:
 ///
@@ -96,6 +102,13 @@ pub fn isqrt(n: i128) -> i128 {
 /// economically valid root is the smaller one, `x = (S - sqrt(S^2 - 4P)) / 2`.
 /// This is the standard FPMM "sell" formula (as used by Gnosis's
 /// conditional-token market makers), not something bespoke to this build.
+///
+/// # Overflow bound
+/// `s * s` (with `s = reserve_in + effective_in + reserve_out`) must fit in
+/// `i128` (max ~1.7e38), so `s` must stay below ~1.3e19. Real reserves are
+/// bounded by XLM's total supply (~5e17 stroops), well inside that. Beyond
+/// the bound the call traps cleanly (`overflow-checks = true`); nothing is
+/// corrupted. See `tests/test_valreb_sell_out_bounds.rs`.
 pub fn cpmm_sell_out(reserve_in: i128, reserve_out: i128, effective_in: i128) -> i128 {
     let s = reserve_in + effective_in + reserve_out;
     let p = effective_in * reserve_out;
@@ -138,13 +151,22 @@ pub fn apply_fee(amount: i128, fee_bps: u32) -> i128 {
 /// saturates at `base_fee_bps`, and a huge supply saturates at
 /// `min_fee_bps`. `min_fee_bps > base_fee_bps` is treated as the empty
 /// range `[base, base]`.
+///
+/// No input traps. If `(base - min) * initial_liquidity` would overflow
+/// `i128` (a seed above ~1.7e35, far beyond any real token), the curve isn't
+/// evaluated: a supply below the seed still saturates at `base_fee_bps`, and
+/// any other supply is by definition huge and saturates at `min_fee_bps`.
 pub fn effective_fee_bps(base_fee_bps: u32, min_fee_bps: u32, initial_liquidity: i128, total_supply: i128) -> u32 {
-    if total_supply <= 0 {
+    if total_supply <= 0 || min_fee_bps >= base_fee_bps {
         return base_fee_bps;
     }
     let base = base_fee_bps as i128;
     let min = min_fee_bps as i128;
-    let scaled = min + (base - min) * initial_liquidity / total_supply;
+    let Some(product) = (base - min).checked_mul(initial_liquidity) else {
+        return if total_supply < initial_liquidity { base_fee_bps } else { min_fee_bps };
+    };
+    // `product / total_supply` can itself be near `i128::MAX` for a tiny supply.
+    let scaled = min.saturating_add(product / total_supply);
     let clamped = if scaled < min {
         min
     } else if scaled > base {
@@ -202,118 +224,6 @@ pub fn reflector_price_to_cents(price: i128, decimals: u32) -> i128 {
     }
 }
 
-/// Shared AMM core: the pure state-delta computation behind `buy` and
-/// `sell`, extracted so `polaris-market` and `polaris-perpetual` can't
-/// independently drift (issue #129). Both contracts' `buy`/`sell` bodies
-/// were line-for-line identical apart from the struct type and expiry
-/// gate; this module owns the arithmetic, the contracts keep every
-/// `require_auth()` and every storage write.
-///
-/// `Pool` is a plain value struct (not a trait) so callers can construct
-/// it from their own differently-shaped state structs without a
-/// per-contract impl. All fields are the *pre-trade* reserves and supply;
-/// the returned `PoolDelta` is what the caller must apply.
-pub mod pool {
-    use super::{apply_fee, cpmm_out, cpmm_sell_out};
-
-    /// Pre-trade pool state. `reserve_yes`/`reserve_no` are the AMM's
-    /// per-side share reserves; `total_supply` is the sum of both sides'
-    /// outstanding shares (the fee curve's volume proxy).
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub struct Pool {
-        pub reserve_yes: i128,
-        pub reserve_no: i128,
-        pub total_supply: i128,
-        pub initial_liquidity: i128,
-        pub base_fee_bps: u32,
-        pub min_fee_bps: u32,
-    }
-
-    /// Post-trade state deltas. `shares_out` is the number of shares the
-    /// trader receives (buy) or gives up (sell); `collateral_delta` is the
-    /// collateral the trader pays (buy, positive) or receives (sell,
-    /// positive). `fee` is the fee retained by the pool.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub struct PoolDelta {
-        pub reserve_yes: i128,
-        pub reserve_no: i128,
-        pub total_supply: i128,
-        pub shares_out: i128,
-        pub collateral_delta: i128,
-        pub fee: i128,
-    }
-
-    impl Pool {
-        /// Effective fee in bps for the current supply, per the shared
-        /// cost-driven curve.
-        pub fn fee_bps(&self) -> u32 {
-            super::effective_fee_bps(
-                self.base_fee_bps,
-                self.min_fee_bps,
-                self.initial_liquidity,
-                self.total_supply,
-            )
-        }
-
-        /// Buy `collateral_in` worth of `yes` (or `no`) shares. Returns the
-        /// post-trade reserves/supply plus the shares minted and the fee.
-        /// `is_yes` selects which side is bought; the other side's reserve
-        /// is untouched.
-        pub fn buy_core(&self, collateral_in: i128, is_yes: bool) -> PoolDelta {
-            let fee_bps = self.fee_bps();
-            let fee = collateral_in * fee_bps as i128 / 10_000;
-            let effective_in = apply_fee(collateral_in, fee_bps);
-            let (reserve_in, reserve_out) = if is_yes {
-                (self.reserve_no, self.reserve_yes)
-            } else {
-                (self.reserve_yes, self.reserve_no)
-            };
-            let shares_out = cpmm_out(reserve_in, reserve_out, effective_in);
-            let (new_yes, new_no) = if is_yes {
-                (self.reserve_yes - shares_out, self.reserve_no + effective_in)
-            } else {
-                (self.reserve_yes + effective_in, self.reserve_no - shares_out)
-            };
-            PoolDelta {
-                reserve_yes: new_yes,
-                reserve_no: new_no,
-                total_supply: self.total_supply + shares_out,
-                shares_out,
-                collateral_delta: collateral_in,
-                fee,
-            }
-        }
-
-        /// Sell `shares_in` of `yes` (or `no`) shares back to the pool for
-        /// collateral. Uses the FPMM sell formula so a full one-sided
-        /// unwind still pays out (see `cpmm_sell_out`).
-        pub fn sell_core(&self, shares_in: i128, is_yes: bool) -> PoolDelta {
-            let fee_bps = self.fee_bps();
-            let effective_in = apply_fee(shares_in, fee_bps);
-            let fee = shares_in - effective_in;
-            let (reserve_in, reserve_out) = if is_yes {
-                (self.reserve_yes, self.reserve_no)
-            } else {
-                (self.reserve_no, self.reserve_yes)
-            };
-            let collateral_out = cpmm_sell_out(reserve_in, reserve_out, effective_in);
-            let (new_yes, new_no) = if is_yes {
-                (self.reserve_yes + effective_in, self.reserve_no - collateral_out)
-            } else {
-                (self.reserve_yes - collateral_out, self.reserve_no + effective_in)
-            };
-            PoolDelta {
-                reserve_yes: new_yes,
-                reserve_no: new_no,
-                total_supply: self.total_supply - shares_in,
-                shares_out: shares_in,
-                collateral_delta: collateral_out,
-                fee,
-            }
-        }
-    }
-}
-
 /// Stellar's SEP-40 oracle interface
 /// (https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0040.md),
 /// copied verbatim rather than reimplemented — the pattern the ecosystem
@@ -341,6 +251,10 @@ pub mod sep40 {
     #[soroban_sdk::contractclient(name = "Sep40Client")]
     pub trait Contract {
         fn lastprice(asset: Asset) -> Option<PriceData>;
+        /// The print timestamped exactly `timestamp` (SEP-40 `price`), not the
+        /// latest one — lets a settlement read the last resolution boundary
+        /// at or before expiry instead of whatever arrived after it.
+        fn price(asset: Asset, timestamp: u64) -> Option<PriceData>;
         fn decimals() -> u32;
         fn resolution() -> u32;
     }
@@ -356,6 +270,18 @@ pub mod sep40 {
     // spec-driven encoder (the `stellar` CLI's JSON arg parser, and
     // `@stellar/stellar-sdk`'s `contract.Spec.funcArgsToScVals` used by
     // `polaris-oracle`) with "Missing Entry Asset" the moment anything
-    // tried to construct an `OracleFeedConfig` 
+    // tried to construct an `OracleFeedConfig` argument.
+    #[contracttype]
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub enum Asset {
+        Stellar(Address),
+        Other(Symbol),
+    }
 
-/* … truncated 280 chars — edit only what you need near the top … */
+    #[contracttype]
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct PriceData {
+        pub price: i128,
+        pub timestamp: u64,
+    }
+}
