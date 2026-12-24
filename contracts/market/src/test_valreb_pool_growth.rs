@@ -4,7 +4,12 @@ use super::pool_value_from;
 
 #[test]
 fn pool_value_matches_old_formula_where_it_did_not_overflow() {
-    for (y, n) in [(1_i128, 1_i128), (3, 7), (1_000_000, 2_500_000), (10_i128.pow(15), 3 * 10_i128.pow(15))] {
+    for (y, n) in [
+        (1_i128, 1_i128),
+        (3, 7),
+        (1_000_000, 2_500_000),
+        (10_i128.pow(15), 3 * 10_i128.pow(15)),
+    ] {
         assert_eq!(pool_value_from(y * n, y + n), 2 * (y * n) / (y + n));
     }
 }
