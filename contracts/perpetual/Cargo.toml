@@ -15,6 +15,8 @@ polaris-ctf-math = { path = "../ctf-math" }
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
 polaris-test-utils = { path = "../test-utils" }
+# Random-sequence solvency harness, see `src/proptest.rs`.
+proptest = "1"
 
 [features]
 testutils = ["soroban-sdk/testutils"]
