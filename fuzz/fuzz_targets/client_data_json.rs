@@ -1,24 +1,33 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use serde_json_core::de::from_slice;
 
-/// Mirror of the smart-wallet `__check_auth` CDJ parse: a fixed 1024-byte
-/// buffer, `serde_json_core` deserialization, no panics allowed.
-const CDJ_BUF_LEN: usize = 1024;
+#[path = "../../contracts/smart-wallet/src/client_data_json.rs"]
+mod client_data_json;
 
-#[derive(Debug, serde::Deserialize)]
-struct ClientDataJson<'a> {
+/// The contract rejects anything longer before parsing.
+const MAX_CLIENT_DATA_JSON_LEN: usize = 1024;
+
+/// Reference view of the same fields; owned, so serde_json decodes escapes.
+#[derive(serde::Deserialize)]
+struct Reference {
     #[serde(rename = "type")]
-    ty: &'a str,
-    challenge: &'a str,
-    origin: &'a str,
+    type_: String,
+    challenge: String,
+    origin: String,
 }
 
+/// Decodes the escapes the contract parser leaves in place.
+fn unescape(raw: &str) -> String {
+    serde_json::from_str(&format!("\"{raw}\"")).expect("serde_json accepted this string in context")
+}
+
+// Whenever both parsers accept, the checked fields must agree once escapes are
+// decoded. One-sided acceptance is not a failure: serde-json-core is
+// intentionally laxer about ignored values and control characters, does not
+// decode escaped keys, and only serde_json accepts a struct as an array.
 fuzz_target!(|data: &[u8]| {
-    // The contract parses attacker-controlled bytes into a fixed buffer.
-    // Any input longer than the buffer must be rejected, not panic.
-    if data.len() > CDJ_BUF_LEN {
+    if data.len() > MAX_CLIENT_DATA_JSON_LEN {
         return;
     }
 

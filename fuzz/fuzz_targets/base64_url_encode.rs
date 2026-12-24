@@ -3,6 +3,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use libfuzzer_sys::fuzz_target;
+use polaris_smart_wallet::base64_url;
 
 // Compiled straight from the contract's source: the module is private to
 // `polaris-smart-wallet` and has no dependencies, so this fuzzes the real code

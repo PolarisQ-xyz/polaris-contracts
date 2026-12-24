@@ -9,7 +9,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 soroban-sdk = { workspace = true }
-pyth-lazer-stellar-sdk = "0.4"
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+# Tests only: the real parser, to pin the documented payload layout to it.
+pyth-lazer-stellar-sdk = { workspace = true }

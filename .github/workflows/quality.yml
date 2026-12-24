@@ -1,0 +1,67 @@
+name: Quality
+
+# clippy, cargo audit and a WASM size report (#24). Kept in its own file so it
+# does not touch ci.yml. Action pins match the SHA-pinning style of ci.yml;
+# the toolchain follows rust-toolchain.toml (1.91.0).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  clippy:
+    name: cargo clippy -D warnings
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.91.0
+          targets: wasm32v1-none
+          components: clippy
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
+      - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2.0.0
+      # polaris-market's wasm must exist on disk first (contractimport!); the
+      # build order lives in the justfile.
+      - run: just build-wasm
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    # Informational for now: RUSTSEC-2026-0387 (crypto-bigint) and
+    # RUSTSEC-2024-0436 (paste) from #13 are test/host-only and would fail
+    # this job. Remove continue-on-error once #13 is handled.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+
+  wasm-size:
+    name: WASM size report
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.91.0
+          targets: wasm32v1-none
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
+      - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2.0.0
+      - run: just build-wasm
+      # Report-only: the repo defines no per-contract size budget yet, so none
+      # is invented here. Add a threshold once maintainers pick one.
+      - name: Print release WASM sizes
+        run: |
+          {
+            echo "| contract | bytes |"
+            echo "|---|---|"
+            for f in target/wasm32v1-none/release/*.wasm; do
+              echo "| $(basename "$f") | $(stat -c %s "$f") |"
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
