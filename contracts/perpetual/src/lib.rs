@@ -198,6 +198,8 @@ pub enum Error {
     ReflectorPriceFutureDated = 36,
     /// RedStone leg's equivalent of `ReflectorPriceFutureDated`.
     RedstonePriceFutureDated = 37,
+    /// `accept_admin` with no proposal currently stored.
+    NoPendingAdmin = 38,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -421,6 +423,11 @@ pub enum DataKey {
     /// break deserialization of every already-deployed instance's stored
     /// data on redeploy, while a missing key just means "never paused".
     Paused,
+    /// Set only between a `propose_admin` and the matching `accept_admin` —
+    /// absent the rest of the time. Own key, not a `Perpetual` field, so the
+    /// stored shape of already-deployed instances is untouched; mirrors
+    /// `polaris-market`'s `PendingAdmin` (#4 via #86).
+    PendingAdmin,
 }
 
 fn touch(env: &Env) {
@@ -438,6 +445,17 @@ fn is_paused(env: &Env) -> bool {
 fn save_market(env: &Env, m: &Perpetual) {
     env.storage().instance().set(&DataKey::Market, m);
     touch(env);
+}
+
+/// Same shape as `polaris-market`'s `require_admin`: a mismatched caller gets
+/// a clear typed error rather than an auth trap.
+fn require_admin(env: &Env, admin: &Address) -> Result<(), Error> {
+    let m = load_market(env)?;
+    if m.admin != *admin {
+        return Err(Error::Unauthorized);
+    }
+    admin.require_auth();
+    Ok(())
 }
 
 fn load_price_oracle(env: &Env) -> Option<PriceOracleConfig> {
@@ -706,6 +724,47 @@ impl PolarisPerpetual {
 
     pub fn is_paused(env: Env) -> bool {
         is_paused(&env)
+    }
+
+    /// Step 1 of a two-step admin rotation — ported from `polaris-market`
+    /// (#86, see #4 in `polaris-vault`). Deliberately not a single-call
+    /// `set_admin`: a typo'd/unreachable `proposed` address would otherwise
+    /// permanently strand the only path to `terminate`, so the new admin has
+    /// to sign `accept_admin` with its own key first. A bad proposal is
+    /// harmless and reversible (just propose again).
+    pub fn propose_admin(env: Env, current_admin: Address, proposed: Address) -> Result<(), Error> {
+        require_admin(&env, &current_admin)?;
+        env.storage().instance().set(&DataKey::PendingAdmin, &proposed);
+        touch(&env);
+        env.events().publish((symbol_short!("propose"),), proposed.clone());
+        Ok(())
+    }
+
+    /// Step 2: the proposed admin confirms with their own signature. Only
+    /// the exact address `propose_admin` named can call this successfully.
+    /// Once it succeeds the old admin loses `terminate`, `pause`, `unpause`
+    /// and `set_fee_curve` rights, since all of them check the stored admin.
+    pub fn accept_admin(env: Env, new_admin: Address) -> Result<(), Error> {
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(Error::NoPendingAdmin)?;
+        if pending != new_admin {
+            return Err(Error::Unauthorized);
+        }
+        new_admin.require_auth();
+        let mut m = load_market(&env)?;
+        m.admin = new_admin.clone();
+        save_market(&env, &m);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        touch(&env);
+        env.events().publish((symbol_short!("newadmin"),), new_admin);
+        Ok(())
+    }
+
+    pub fn get_pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
     }
 
     /// Admin-gated, **decrease-only** fee-curve adjustment (#42). Same rule

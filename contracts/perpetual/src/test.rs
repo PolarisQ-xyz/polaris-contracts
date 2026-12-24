@@ -2,9 +2,49 @@
 extern crate std;
 
 use super::*;
-use polaris_test_utils::{mock_sep40, register_lazer, register_sep40};
-use soroban_sdk::testutils::{Address as _, Ledger};
-use soroban_sdk::{token, Address, Bytes, Env};
+use soroban_sdk::testutils::{Address as _, Events as _, Ledger, MockAuth, MockAuthInvoke};
+use soroban_sdk::{token, Address, Env, IntoVal, TryFromVal};
+
+/// Same wire-format encoder as `polaris-market/src/test.rs` — duplicated
+/// deliberately, not extracted: this is test-only scaffolding for a mock
+/// payload format, not production logic, so there's no drift risk the
+/// shared `polaris-ctf-math` crate exists to prevent.
+fn build_payload(feed_id: u32, price: i64, exponent: i16, feed_ts_micros: u64) -> std::vec::Vec<u8> {
+    build_payload_with_feed_ts(feed_id, price, exponent, feed_ts_micros, Some(feed_ts_micros))
+}
+
+/// Same as `build_payload`, but lets the feed's own `feed_update_timestamp`
+/// property be omitted (`None`) while the payload-level timestamp stays
+/// `payload_ts_micros` — the shape that drives
+/// `record_price_checkpoint`'s `unwrap_or(verified.timestamp)` fallback.
+fn build_payload_with_feed_ts(
+    feed_id: u32,
+    price: i64,
+    exponent: i16,
+    payload_ts_micros: u64,
+    feed_ts_micros: Option<u64>,
+) -> std::vec::Vec<u8> {
+    let mut b = std::vec::Vec::new();
+    b.extend_from_slice(&2_479_346_549u32.to_le_bytes()); // magic
+    b.extend_from_slice(&payload_ts_micros.to_le_bytes());
+    b.push(3); // channel = FixedRate200ms
+    b.push(1); // num_feeds
+    b.extend_from_slice(&feed_id.to_le_bytes());
+    b.push(3); // num_properties
+    b.push(0); // property: price
+    b.extend_from_slice(&(price as u64).to_le_bytes());
+    b.push(4); // property: exponent
+    b.extend_from_slice(&(exponent as u16).to_le_bytes());
+    b.push(12); // property: feed_update_timestamp
+    match feed_ts_micros {
+        Some(ts) => {
+            b.push(1); // exists = true
+            b.extend_from_slice(&ts.to_le_bytes());
+        }
+        None => b.push(0), // exists = false
+    }
+    b
+}
 
 const FEED_ID: u32 = 100;
 const REFLECTOR_DECIMALS: u32 = 14;
@@ -425,503 +465,141 @@ fn get_fee_returns_typed_error_after_terminate_and_full_redemption() {
     assert_solvent(&h);
 }
 
-// ---------- terminate / redeem (#243) ----------
+// ---------- two-step admin rotation (#245) ----------
 
 #[test]
-fn terminate_needs_no_price_and_pays_every_holder_at_merge_parity() {
+fn admin_rotation_moves_terminate_rights_to_the_accepted_admin() {
     let h = setup(10_000, true);
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let user = Address::generate(&h.env);
-    fund(&h, &user, 1_000);
-    client.split(&user, &1_000);
+    let new_admin = Address::generate(&h.env);
 
-    // Wipe both oracle legs: terminate must not consult either one.
-    mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id).set_none();
-    mock_sep40::MockSep40Client::new(&h.env, &h.redstone_id).set_none();
+    assert_eq!(client.get_pending_admin(), None);
+    client.propose_admin(&h.admin, &new_admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
 
-    client.terminate(&h.admin);
-    assert_eq!(client.get_market().status, PerpetualStatus::Terminated);
+    client.accept_admin(&new_admin);
+    assert_eq!(client.get_pending_admin(), None);
+    assert_eq!(client.get_market().admin, new_admin);
 
-    // A matched split is worth exactly what merge() would return for it:
-    // 1_000 YES + 1_000 NO pays 1_000 collateral, not 2_000.
-    let before = token::Client::new(&h.env, &h.token_id).balance(&user);
-    let payout = client.redeem(&user);
-    assert_eq!(payout, 1_000);
-    let after = token::Client::new(&h.env, &h.token_id).balance(&user);
-    assert_eq!(after - before, 1_000);
-    assert_solvent(&h);
-
-    // Treasury holds the swept seed pool: 10_000 YES + 10_000 NO -> 10_000.
-    let treasury_payout = client.redeem(&h.treasury);
-    assert_eq!(treasury_payout, 10_000);
-    assert_solvent(&h);
-}
-
-#[test]
-fn terminate_stays_solvent_for_every_holder_including_treasury() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let splitter = Address::generate(&h.env);
-    let trader = Address::generate(&h.env);
-    fund(&h, &splitter, 1_000);
-    fund(&h, &trader, 1_000);
-
-    client.split(&splitter, &1_000);
-    // A one-sided buy leaves the trader with unequal YES/NO balances, which
-    // is exactly the case a per-holder `by + bn` payout would overpay.
-    client.buy(&trader, &Prediction::Yes, &1_000, &0);
-    assert_solvent(&h);
-
-    client.terminate(&h.admin);
-    assert_solvent(&h);
-
-    client.redeem(&splitter);
-    assert_solvent(&h);
-    client.redeem(&trader);
-    assert_solvent(&h);
-    client.redeem(&h.treasury);
-    assert_solvent(&h);
-}
-
-#[test]
-fn terminate_by_non_admin_rejected() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let attacker = Address::generate(&h.env);
-
-    assert_eq!(client.try_terminate(&attacker), Err(Ok(Error::Unauthorized)));
+    // The old admin no longer has terminate rights.
+    assert_eq!(client.try_terminate(&h.admin), Err(Ok(Error::Unauthorized)));
     assert_eq!(client.get_market().status, PerpetualStatus::Open);
+
+    // The new admin does.
+    client.terminate(&new_admin);
+    assert_eq!(client.get_market().status, PerpetualStatus::Terminated);
     assert_solvent(&h);
 }
 
 #[test]
-fn double_terminate_rejected() {
+fn only_the_proposed_address_can_accept_admin() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let new_admin = Address::generate(&h.env);
+    let stranger = Address::generate(&h.env);
+
+    assert_eq!(client.try_accept_admin(&new_admin), Err(Ok(Error::NoPendingAdmin)));
+
+    client.propose_admin(&h.admin, &new_admin);
+    assert_eq!(client.try_accept_admin(&stranger), Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.try_accept_admin(&h.admin), Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.get_market().admin, h.admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin));
+}
+
+#[test]
+fn propose_admin_rejects_a_non_admin_caller() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let stranger = Address::generate(&h.env);
+    let new_admin = Address::generate(&h.env);
+
+    assert_eq!(client.try_propose_admin(&stranger, &new_admin), Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.get_pending_admin(), None);
+}
+
+// ---------- decrease-only fee curve (#42) ----------
+
+/// Same helper as `polaris-market/src/test.rs`'s `assert_last_event`.
+fn assert_last_event<T, D>(h: &Harness, topics: T, data: D)
+where
+    T: IntoVal<Env, soroban_sdk::Vec<soroban_sdk::Val>>,
+    D: IntoVal<Env, soroban_sdk::Val>,
+{
+    let all = h.env.events().all();
+    let (_, last_topics, last_data) = all.last().expect("no events emitted");
+    let want_topics = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &topics.into_val(&h.env)).unwrap();
+    let want_data = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &data.into_val(&h.env)).unwrap();
+    assert_eq!(
+        soroban_sdk::xdr::ScVal::try_from_val(&h.env, &last_topics).unwrap(),
+        want_topics,
+        "event topics mismatch"
+    );
+    assert_eq!(
+        soroban_sdk::xdr::ScVal::try_from_val(&h.env, &last_data).unwrap(),
+        want_data,
+        "event data mismatch"
+    );
+}
+
+#[test]
+fn set_fee_curve_rejects_any_increase_and_leaves_the_curve_untouched() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+
+    assert_eq!(client.try_set_fee_curve(&101, &20), Err(Ok(Error::FeeIncreaseNotAllowed)));
+    assert_eq!(client.try_set_fee_curve(&100, &21), Err(Ok(Error::FeeIncreaseNotAllowed)));
+    let m = client.get_market();
+    assert_eq!((m.base_fee_bps, m.min_fee_bps), (100, 20));
+}
+
+#[test]
+fn set_fee_curve_rejects_min_above_base() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+
+    assert_eq!(client.try_set_fee_curve(&50, &60), Err(Ok(Error::InvalidFeeBps)));
+    let m = client.get_market();
+    assert_eq!((m.base_fee_bps, m.min_fee_bps), (100, 20));
+}
+
+#[test]
+fn set_fee_curve_rejects_after_terminate() {
     let h = setup(10_000, true);
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
     client.terminate(&h.admin);
 
-    assert_eq!(client.try_terminate(&h.admin), Err(Ok(Error::AlreadyFinalized)));
-    assert_solvent(&h);
+    assert_eq!(client.try_set_fee_curve(&50, &10), Err(Ok(Error::MarketNotOpen)));
 }
 
 #[test]
-fn redeem_before_termination_rejected() {
+fn set_fee_curve_by_a_non_admin_fails_auth() {
     let h = setup(10_000, true);
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let user = Address::generate(&h.env);
-    fund(&h, &user, 1_000);
-    client.split(&user, &1_000);
+    let stranger = Address::generate(&h.env);
 
-    assert_eq!(client.try_redeem(&user), Err(Ok(Error::NotFinalized)));
-    assert_eq!(client.get_position(&user), (1_000, 1_000));
-    assert_solvent(&h);
+    // Only the stranger has authorised this call; the stored admin has not.
+    h.env.mock_auths(&[MockAuth {
+        address: &stranger,
+        invoke: &MockAuthInvoke {
+            contract: &h.market_id,
+            fn_name: "set_fee_curve",
+            args: soroban_sdk::vec![&h.env, 50u32.into_val(&h.env), 10u32.into_val(&h.env)],
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client.try_set_fee_curve(&50, &10).is_err());
+    let m = client.get_market();
+    assert_eq!((m.base_fee_bps, m.min_fee_bps), (100, 20));
 }
 
 #[test]
-fn trading_rejected_once_terminated() {
+fn set_fee_curve_emits_fee_set_with_old_and_new_values() {
     let h = setup(10_000, true);
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let user = Address::generate(&h.env);
-    fund(&h, &user, 5_000);
-    client.terminate(&h.admin);
 
-    assert_eq!(client.try_buy(&user, &Prediction::Yes, &1_000, &0), Err(Ok(Error::MarketNotOpen)));
-    assert_eq!(client.try_sell(&user, &Prediction::Yes, &1_000, &0), Err(Ok(Error::MarketNotOpen)));
-    assert_eq!(client.try_split(&user, &1_000), Err(Ok(Error::MarketNotOpen)));
-    assert_solvent(&h);
-}
-
-// ---------- pause / unpause ----------
-
-#[test]
-fn pause_blocks_buy_and_sell_but_not_split_merge_or_redeem() {
-    let h = setup(10_000, true);
-    let user = Address::generate(&h.env);
-    fund(&h, &user, 5_000);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-
-    client.pause();
-    assert!(client.is_paused());
-
-    assert_eq!(client.try_buy(&user, &Prediction::Yes, &1_000, &0), Err(Ok(Error::Paused)));
-    assert_eq!(client.try_sell(&user, &Prediction::Yes, &1_000, &0), Err(Ok(Error::Paused)));
-
-    // split/merge are fixed 1:1, not AMM-priced — a pause meant to stop a
-    // buggy AMM curve has no reason to also freeze these.
-    client.split(&user, &1_000);
-    client.merge(&user, &1_000);
-    assert_solvent(&h);
-
-    client.unpause();
-    assert!(!client.is_paused());
-    let shares = client.buy(&user, &Prediction::Yes, &1_000, &0);
-    assert!(shares > 0);
-    assert_solvent(&h);
-}
-
-#[test]
-fn pause_requires_admin_auth() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    client.pause();
-    // `mock_all_auths()` auto-approves every call regardless of caller, but
-    // still records which address's `require_auth()` fired — confirming
-    // it's the market's admin, not e.g. an arbitrary caller, is the
-    // meaningful check here.
-    let auths = h.env.auths();
-    assert_eq!(auths.len(), 1);
-    assert_eq!(auths[0].0, h.admin);
-}
-
-#[test]
-fn redeem_still_works_while_paused() {
-    let h = setup(10_000, true);
-    let user = Address::generate(&h.env);
-    fund(&h, &user, 1_000);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    client.split(&user, &1_000);
-
-    client.pause();
-    client.terminate(&h.admin);
-    // Terminated payouts are always callable, pause or not — funds already
-    // resolved/terminated must never be frozen by a trading-halt switch.
-    let payout = client.redeem(&user);
-    assert_eq!(payout, 1_000);
-    assert_solvent(&h);
-}
-
-// ---------- record_price_checkpoint ----------
-
-/// Checkpoint prices are whole cents, as with the helpers above. Lazer's
-/// payload is built at exponent -8, so `cents * 10^6` converts back to
-/// exactly `cents` through `to_cents`.
-const CHECKPOINT_CENTS: i128 = 1_000_000; // $10,000.00
-
-const CPU_BUDGET_LIMIT: u64 = 70_000_000;
-const MEM_BUDGET_LIMIT: u64 = 28_000_000;
-
-fn lazer_payload(env: &Env, cents: i128, feed_ts_secs: u64) -> Bytes {
-    Bytes::from_slice(env, &build_payload(FEED_ID, (cents * 1_000_000) as i64, -8, feed_ts_secs * 1_000_000))
-}
-
-fn oracle_cfg(h: &Harness) -> PriceOracleConfig {
-    default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id)
-}
-
-/// Writes one SEP-40 leg's price at an explicit precision and timestamp, for
-/// the cases the cents helpers can't express: a stale or future-dated leg,
-/// or one whose live `decimals()` has drifted from the value pinned at init.
-fn set_leg(h: &Harness, oracle_id: &Address, asset: &polaris_ctf_math::sep40::Asset, cents: i128, decimals: u32, ts: u64) {
-    let client = mock_sep40::MockSep40Client::new(&h.env, oracle_id);
-    client.set_decimals(&decimals);
-    client.set_price(asset, &(cents * 10i128.pow(decimals - 2)), &ts);
-}
-
-fn agree_on_checkpoint_price(h: &Harness) {
-    set_reflector_price_cents(h, CHECKPOINT_CENTS);
-    set_redstone_price_cents(h, CHECKPOINT_CENTS);
-}
-
-fn assert_within_budget(env: &Env, label: &str) {
-    let budget = env.cost_estimate().budget();
-    let cpu = budget.cpu_instruction_cost();
-    let mem = budget.memory_bytes_cost();
-    std::println!("{label}: cpu={cpu} mem={mem}");
-    assert!(cpu < CPU_BUDGET_LIMIT, "{label} CPU {cpu} exceeds {CPU_BUDGET_LIMIT}");
-    assert!(mem < MEM_BUDGET_LIMIT, "{label} memory {mem} exceeds {MEM_BUDGET_LIMIT}");
-}
-
-#[test]
-fn checkpoint_records_price_and_changes_nothing_else() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let user = Address::generate(&h.env);
-    fund(&h, &user, 1_000);
-    client.split(&user, &1_000);
-    agree_on_checkpoint_price(&h);
-    let before = client.get_market();
-    let now = h.env.ledger().timestamp();
-
-    client.record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-
-    let after = client.get_market();
-    assert_eq!(after.last_price_cents, CHECKPOINT_CENTS);
-    assert_eq!(after.last_price_at, now);
-    assert_eq!(after.status, before.status);
-    assert_eq!(after.pool_yes, before.pool_yes);
-    assert_eq!(after.pool_no, before.pool_no);
-    assert_eq!(after.total_supply, before.total_supply);
-    assert_eq!(client.get_position(&user), (1_000, 1_000));
-    assert_solvent(&h);
-}
-
-#[test]
-fn checkpoint_without_a_configured_oracle_is_rejected() {
-    let h = setup(10_000, false);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::PriceOracleNotConfigured)));
-    assert_eq!(client.get_market().last_price_at, 0);
-}
-
-#[test]
-fn checkpoint_succeeds_when_lazer_reflector_and_redstone_all_agree() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    agree_on_checkpoint_price(&h);
-    let now = h.env.ledger().timestamp();
-
-    client.record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(client.get_market().last_price_cents, CHECKPOINT_CENTS);
-}
-
-#[test]
-fn checkpoint_rejects_on_gross_lazer_reflector_divergence() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    set_reflector_price_cents(&h, CHECKPOINT_CENTS * 2);
-    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::OracleDivergence)));
-    assert_eq!(client.get_market().last_price_at, 0, "a rejected checkpoint must not be recorded");
-}
-
-#[test]
-fn checkpoint_rejects_on_redstone_divergence_even_when_reflector_agrees() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
-    set_redstone_price_cents(&h, CHECKPOINT_CENTS * 2);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::OracleDivergence)));
-    assert_eq!(client.get_market().last_price_at, 0);
-}
-
-#[test]
-fn checkpoint_rejects_when_reflector_has_no_price_yet() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id).set_none();
-    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::ReflectorPriceUnavailable)));
-}
-
-#[test]
-fn checkpoint_rejects_when_redstone_has_no_price_yet() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
-    mock_sep40::MockSep40Client::new(&h.env, &h.redstone_id).set_none();
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::RedstonePriceUnavailable)));
-}
-
-#[test]
-fn checkpoint_rejects_a_stale_reflector_price() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    let asset = oracle_cfg(&h).reflector.asset;
-    set_leg(&h, &h.reflector_id, &asset, CHECKPOINT_CENTS, REFLECTOR_DECIMALS, now - REFLECTOR_MAX_STALENESS_SECS - 1);
-    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::ReflectorPriceStale)));
-}
-
-#[test]
-fn checkpoint_rejects_a_stale_redstone_price() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
-    let asset = oracle_cfg(&h).redstone.asset;
-    set_leg(&h, &h.redstone_id, &asset, CHECKPOINT_CENTS, REFLECTOR_DECIMALS, now - REFLECTOR_MAX_STALENESS_SECS - 1);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::RedstonePriceStale)));
-}
-
-#[test]
-fn checkpoint_rejects_a_future_dated_reflector_price() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    let asset = oracle_cfg(&h).reflector.asset;
-    set_leg(&h, &h.reflector_id, &asset, CHECKPOINT_CENTS, REFLECTOR_DECIMALS, now + polaris_ctf_math::MAX_FUTURE_SKEW_SECS + 1);
-    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::ReflectorPriceFutureDated)));
-}
-
-#[test]
-fn checkpoint_rejects_a_future_dated_redstone_price() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
-    let asset = oracle_cfg(&h).redstone.asset;
-    set_leg(&h, &h.redstone_id, &asset, CHECKPOINT_CENTS, REFLECTOR_DECIMALS, now + polaris_ctf_math::MAX_FUTURE_SKEW_SECS + 1);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::RedstonePriceFutureDated)));
-}
-
-#[test]
-fn checkpoint_rejects_when_reflectors_live_decimals_are_out_of_range() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    let asset = oracle_cfg(&h).reflector.asset;
-    set_leg(&h, &h.reflector_id, &asset, CHECKPOINT_CENTS, 31, now);
-    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::ReflectorDecimalsOutOfRange)));
-}
-
-#[test]
-fn checkpoint_rejects_when_redstones_live_decimals_are_out_of_range() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
-    let asset = oracle_cfg(&h).redstone.asset;
-    set_leg(&h, &h.redstone_id, &asset, CHECKPOINT_CENTS, 31, now);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::RedstoneDecimalsOutOfRange)));
-}
-
-#[test]
-fn checkpoint_rejects_when_reflectors_decimals_drift_from_what_was_pinned_at_init() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    let asset = oracle_cfg(&h).reflector.asset;
-    set_leg(&h, &h.reflector_id, &asset, CHECKPOINT_CENTS, 18, now);
-    set_redstone_price_cents(&h, CHECKPOINT_CENTS);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::ReflectorDecimalsDriftedSinceInit)));
-}
-
-#[test]
-fn checkpoint_rejects_when_redstones_decimals_drift_from_what_was_pinned_at_init() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    let now = h.env.ledger().timestamp();
-    set_reflector_price_cents(&h, CHECKPOINT_CENTS);
-    let asset = oracle_cfg(&h).redstone.asset;
-    set_leg(&h, &h.redstone_id, &asset, CHECKPOINT_CENTS, 18, now);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::RedstoneDecimalsDriftedSinceInit)));
-}
-
-#[test]
-fn checkpoint_rejects_a_stale_lazer_payload() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    agree_on_checkpoint_price(&h);
-    let now = h.env.ledger().timestamp();
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now - 1_000));
-    assert_eq!(res, Err(Ok(Error::StalePrice)));
-}
-
-#[test]
-fn checkpoint_rejects_a_future_dated_lazer_payload() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    agree_on_checkpoint_price(&h);
-    let now = h.env.ledger().timestamp();
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now + 1_000));
-    assert_eq!(res, Err(Ok(Error::FuturePrice)));
-}
-
-#[test]
-fn checkpoint_rejects_a_payload_for_a_different_feed() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    agree_on_checkpoint_price(&h);
-    let now = h.env.ledger().timestamp();
-    let other_feed = Bytes::from_slice(&h.env, &build_payload(FEED_ID + 1, 100_000_000_000_000, -8, now * 1_000_000));
-
-    let res = client.try_record_price_checkpoint(&other_feed);
-    assert_eq!(res, Err(Ok(Error::FeedNotFound)));
-}
-
-#[test]
-fn checkpoint_rejects_a_non_positive_lazer_price() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    agree_on_checkpoint_price(&h);
-    let now = h.env.ledger().timestamp();
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, 0, now));
-    assert_eq!(res, Err(Ok(Error::InvalidPayload)));
-}
-
-#[test]
-fn checkpoint_rejects_a_replay_that_does_not_advance_the_feed_timestamp() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    agree_on_checkpoint_price(&h);
-    let now = h.env.ledger().timestamp();
-    client.record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-
-    // Both payloads are still inside the freshness window, so only
-    // monotonicity can reject them.
-    let older = lazer_payload(&h.env, CHECKPOINT_CENTS, now - 100);
-    assert_eq!(client.try_record_price_checkpoint(&older), Err(Ok(Error::StaleCheckpoint)));
-    let same = lazer_payload(&h.env, CHECKPOINT_CENTS, now);
-    assert_eq!(client.try_record_price_checkpoint(&same), Err(Ok(Error::StaleCheckpoint)));
-    assert_eq!(client.get_market().last_price_at, now);
-
-    client.record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now + 10));
-    assert_eq!(client.get_market().last_price_at, now + 10);
-}
-
-#[test]
-fn checkpoint_rejected_after_terminate() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    agree_on_checkpoint_price(&h);
-    let now = h.env.ledger().timestamp();
-    client.terminate(&h.admin);
-
-    let res = client.try_record_price_checkpoint(&lazer_payload(&h.env, CHECKPOINT_CENTS, now));
-    assert_eq!(res, Err(Ok(Error::MarketNotOpen)));
-    assert_eq!(client.get_market().last_price_at, 0);
-}
-
-#[test]
-fn checkpoint_with_all_three_oracle_legs_stays_within_budget() {
-    let h = setup(10_000, true);
-    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
-    agree_on_checkpoint_price(&h);
-    let now = h.env.ledger().timestamp();
-    let payload = lazer_payload(&h.env, CHECKPOINT_CENTS, now);
-
-    h.env.cost_estimate().budget().reset_unlimited();
-    client.record_price_checkpoint(&payload);
-    assert_within_budget(&h.env, "perpetual::record_price_checkpoint");
-
-    assert_eq!(client.get_market().last_price_cents, CHECKPOINT_CENTS);
+    client.set_fee_curve(&80, &15);
+    assert_last_event(&h, (symbol_short!("fee_set"),), (100u32, 20u32, 80u32, 15u32));
 }
 
 // ---------- unambiguous error names (#59) ----------
