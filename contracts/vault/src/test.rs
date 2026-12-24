@@ -119,11 +119,65 @@ fn withdraw_beyond_balance_fails() {
     client.deposit(&lp, &1_000);
 
     let recipient = Address::generate(&h.env);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.withdraw(&h.admin, &recipient, &1_001)
-    }));
-    assert!(result.is_err(), "withdrawing more than the vault holds must fail, not succeed");
+    let result = client.try_withdraw(&h.admin, &recipient, &1_001);
+    assert_eq!(result, Err(Ok(Error::InsufficientBalance)));
     assert_eq!(client.get_balance(), 1_000);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&recipient), 0);
+}
+
+#[test]
+fn deposit_rejects_zero_and_negative_amounts() {
+    let h = setup();
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 5_000);
+    let client = VaultClient::new(&h.env, &h.vault_id);
+
+    assert_eq!(client.try_deposit(&lp, &0), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(client.try_deposit(&lp, &-1), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(client.get_balance(), 0);
+    assert_eq!(client.get_total_deposited(), 0);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&lp), 5_000);
+}
+
+#[test]
+fn withdraw_rejects_zero_and_negative_amounts() {
+    let h = setup();
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 5_000);
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    client.deposit(&lp, &1_000);
+
+    let recipient = Address::generate(&h.env);
+    assert_eq!(client.try_withdraw(&h.admin, &recipient, &0), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(client.try_withdraw(&h.admin, &recipient, &-1), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(client.get_balance(), 1_000);
+}
+
+/// A market redemption pays collateral to the vault without going through
+/// `deposit`, so it is not in `STORAGE_KEY_BALANCE`. The recorded balance must
+/// stay non-negative and those tokens must not be withdrawable through it.
+#[test]
+fn redemption_proceeds_do_not_make_the_balance_go_negative() {
+    let h = setup();
+    let lp = Address::generate(&h.env);
+    fund(&h, &lp, 5_000);
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    client.deposit(&lp, &1_000);
+
+    // Simulate a market payout: real tokens arrive at the vault, balance untouched.
+    fund(&h, &h.vault_id, 500);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&h.vault_id), 1_500);
+
+    let recipient = Address::generate(&h.env);
+    assert_eq!(
+        client.try_withdraw(&h.admin, &recipient, &1_500),
+        Err(Ok(Error::InsufficientBalance))
+    );
+    client.withdraw(&h.admin, &recipient, &1_000);
+    assert_eq!(client.get_balance(), 0);
+
+    assert_eq!(client.try_withdraw(&h.admin, &recipient, &1), Err(Ok(Error::InsufficientBalance)));
+    assert_eq!(client.get_balance(), 0);
 }
 
 #[test]
@@ -178,9 +232,68 @@ fn initialize_emits_init_event() {
     let (contract, topics, data) = env.events().all().last().unwrap();
     assert_eq!(contract, vault_id);
     assert_eq!(topics, soroban_sdk::vec![&env, Symbol::new(&env, "init").into_val(&env)]);
-    let (got_admin, got_collateral): (Address, Address) = data.try_into_val(&env).unwrap();
+    let (got_admin, got_token): (Address, Address) = data.try_into_val(&env).unwrap();
     assert_eq!(got_admin, admin);
-    assert_eq!(got_collateral, collateral);
+    assert_eq!(got_token, collateral);
+}
+
+/// Standalone vault initialised through `initialize`, for the event tests.
+fn initialized_vault() -> (Env, Address, Address, Address) {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(admin.clone());
+    let token_id = sac.address();
+    let vault_id = env.register(Vault, ());
+    VaultClient::new(&env, &vault_id).initialize(&admin, &token_id);
+    (env, vault_id, admin, token_id)
+}
+
+#[test]
+fn deposit_emits_deposit_event() {
+    let (env, vault_id, _admin, token_id) = initialized_vault();
+    let lp = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&lp, &5_000);
+    let client = VaultClient::new(&env, &vault_id);
+
+    client.deposit(&lp, &1_000);
+    client.deposit(&lp, &250);
+
+    let (contract, topics, data) = env.events().all().last().unwrap();
+    assert_eq!(contract, vault_id);
+    assert_eq!(
+        topics,
+        soroban_sdk::vec![&env, Symbol::new(&env, "deposit").into_val(&env), lp.into_val(&env)]
+    );
+    // Post-call values: amount, total_deposited and balance after this deposit.
+    let got: (i128, i128, i128) = data.try_into_val(&env).unwrap();
+    assert_eq!(got, (250, 1_250, 1_250));
+}
+
+#[test]
+fn withdraw_emits_withdraw_event() {
+    let (env, vault_id, admin, token_id) = initialized_vault();
+    let lp = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&lp, &5_000);
+    let client = VaultClient::new(&env, &vault_id);
+    client.deposit(&lp, &1_000);
+
+    let recipient = Address::generate(&env);
+    client.withdraw(&admin, &recipient, &600);
+
+    let (contract, topics, data) = env.events().all().last().unwrap();
+    assert_eq!(contract, vault_id);
+    assert_eq!(
+        topics,
+        soroban_sdk::vec![
+            &env,
+            Symbol::new(&env, "withdraw").into_val(&env),
+            recipient.into_val(&env)
+        ]
+    );
+    // Post-call values: admin, amount and balance after this withdrawal.
+    let got: (Address, i128, i128) = data.try_into_val(&env).unwrap();
+    assert_eq!(got, (admin, 600, 400));
 }
 
 #[test]
@@ -356,9 +469,12 @@ fn expired_admin_proposal_is_rejected() {
     // Jump past the 7-day proposal window.
     h.env.ledger().set_timestamp(h.env.ledger().timestamp() + 7 * DAY + 1);
 
+    // An expired proposal is no longer reported as pending.
+    assert_eq!(client.get_pending_admin(), None);
+
     let result = client.try_accept_admin(&new_admin);
     assert_eq!(result, Err(Ok(Error::ProposalExpired)));
-    // The stale proposal is cleared and the admin is unchanged.
+    // The admin is unchanged and the expired proposal is still rejected.
     assert_eq!(client.get_pending_admin(), None);
     assert_eq!(client.get_admin(), h.admin);
 }

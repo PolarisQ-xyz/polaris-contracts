@@ -18,8 +18,8 @@ with the next unused number. See `CONTRIBUTING.md`.
 | 1 | `NotInitialized` | Contract has not been initialized | any entrypoint before `initialize` | "Market is not set up yet." |
 | 2 | `AlreadyInitialized` | `initialize` called twice | `initialize` | "Market is already set up." |
 | 3 | `InvalidStrikePrice` | Strike price out of range | `initialize` | "Invalid strike price." |
-| 4 | `InvalidExpiry` | Expiry not in the future | `initialize` | "Invalid expiry." |
-| 5 | `InvalidGracePeriod` | Grace period out of range | `initialize` | "Invalid grace period." |
+| 4 | `InvalidExpiry` | Expiry not in the future, or more than 2 years (`MAX_EXPIRY_HORIZON_SECS`) past `now` | `initialize` | "Invalid expiry." |
+| 5 | `InvalidGracePeriod` | Grace period is 0, or more than 30 days (`MAX_GRACE_PERIOD_SECS`) | `initialize` | "Invalid grace period." |
 | 6 | `InvalidFeedId` | Pyth Lazer feed id invalid | `initialize` | "Invalid price feed." |
 | 7 | `InvalidFeeBps` | Fee above `MAX_FEE_BPS` | `initialize`, `set_fee_curve` | "Fee is too high." |
 | 8 | `InvalidLiquidity` | Initial liquidity invalid | `initialize` | "Invalid initial liquidity." |
@@ -107,11 +107,12 @@ with the next unused number. See `CONTRIBUTING.md`.
 | Code | Variant | Meaning | Returned by | Suggested user message |
 | ---: | --- | --- | --- | --- |
 | 1 | `NotInitialized` | Vault not initialized | `deposit` | "Vault is not set up yet." |
-| 2 | `AlreadyInitialized` | `initialize` called twice | `initialize` | "Vault is already set up." |
-| 3 | `Unauthorized` | Caller is not the admin / proposed admin | `withdraw`, `propose_admin`, `cancel_admin_proposal`, `accept_admin` | "Not authorized." |
-| 4 | `NoPendingAdmin` | No admin change is pending | `cancel_admin_proposal`, `accept_admin` | "No admin change is pending." |
-| 5 | `ProposalExpired` | Pending admin proposal has expired | `accept_admin` | "Admin proposal has expired." |
-| 8 | `AdminDelayNotElapsed` | Admin rotation accepted before its timelock ended | `accept_admin` | "The admin change is not ready yet." |
+| 2 | `AlreadyInitialized` | Vault already initialized | not returned by the current vault (setup runs in the constructor) | "Vault is already set up." |
+| 3 | `Unauthorized` | Caller is not the admin | `withdraw`, `propose_admin`, `cancel_admin_proposal` | "Not authorized." |
+| 4 | `NoPendingAdmin` | No admin change is pending | `accept_admin`, `cancel_admin_proposal` | "No admin change is pending." |
+| 5 | `ProposalExpired` | Admin proposal is past its TTL | `accept_admin` | "This admin change has expired." |
+| 6 | `InvalidAmount` | Deposit/withdraw amount is zero or negative | `deposit`, `withdraw` | "Enter a valid amount." |
+| 7 | `InsufficientBalance` | Withdrawal exceeds the vault's recorded balance | `withdraw` | "Insufficient balance." |
 
 ## `polaris-smart-wallet`
 

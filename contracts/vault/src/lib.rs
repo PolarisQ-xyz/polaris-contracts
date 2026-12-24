@@ -28,10 +28,12 @@ const STORAGE_KEY_MARKETS: Symbol = symbol_short!("markets");
 /// proposal is dead and `accept_admin` rejects it.
 const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
-const EVENT_ADMIN_PROPOSED: Symbol = symbol_short!("adm_prop");
-const EVENT_ADMIN_ACCEPTED: Symbol = symbol_short!("adm_acc");
-const EVENT_ADMIN_PROPOSAL_CANCELLED: Symbol = symbol_short!("adm_canc");
-const EVENT_ADMIN_PROPOSAL_EXPIRED: Symbol = symbol_short!("adm_exp");
+const EVENT_INIT: Symbol = symbol_short!("init");
+const EVENT_DEPOSIT: Symbol = symbol_short!("deposit");
+const EVENT_WITHDRAW: Symbol = symbol_short!("withdraw");
+const EVENT_ADMIN_PROPOSED: Symbol = symbol_short!("admin_prop");
+const EVENT_ADMIN_ACCEPTED: Symbol = symbol_short!("admin_acc");
+const EVENT_ADMIN_PROPOSAL_CANCELLED: Symbol = symbol_short!("admin_canc");
 
 #[contracterror]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,7 +44,8 @@ pub enum Error {
     Unauthorized = 3,
     NoPendingAdmin = 4,
     ProposalExpired = 5,
-    AdminDelayNotElapsed = 8,
+    InvalidAmount = 6,
+    InsufficientBalance = 7,
 }
 
 #[contracttype]
@@ -107,7 +110,7 @@ impl Vault {
         env.storage().instance().set(&STORAGE_KEY_TOKEN, &token);
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &0i128);
         env.storage().instance().set(&STORAGE_KEY_TOTAL_DEPOSITED, &0i128);
-        touch(&env);
+        env.events().publish((EVENT_INIT,), (admin, token));
         Ok(())
     }
 
@@ -124,9 +127,13 @@ impl Vault {
     }
 
     pub fn get_pending_admin(env: Env) -> Option<Address> {
+        // An expired proposal is reported as absent. It is left in storage
+        // (an `Err` return would roll back any cleanup), and is overwritten
+        // by the next `propose_admin` or removed by `cancel_admin_proposal`.
         env.storage()
             .instance()
             .get::<_, PendingAdmin>(&STORAGE_KEY_PENDING_ADMIN)
+            .filter(|p| env.ledger().timestamp() <= p.expires_at)
             .map(|p| p.proposed)
     }
 
@@ -135,16 +142,23 @@ impl Vault {
             return Err(Error::NotInitialized);
         }
         from.require_auth();
-        let token_id = load_token(&env)?;
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+        let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
         token::Client::new(&env, &token_id).transfer(&from, &env.current_contract_address(), &amount);
         let balance = Self::get_balance(env.clone()) + amount;
         let total = Self::get_total_deposited(env.clone()) + amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
         env.storage().instance().set(&STORAGE_KEY_TOTAL_DEPOSITED, &total);
-        touch(&env);
+        env.events().publish((EVENT_DEPOSIT, from), (amount, total, balance));
         Ok(())
     }
 
+    /// Withdrawals are capped at `get_balance()`, the deposited principal
+    /// tracked by `deposit`/`withdraw`. Tokens that reach the vault by other
+    /// means (e.g. market redemption payouts) are not credited to it, so they
+    /// cannot be withdrawn through this entrypoint.
     pub fn withdraw(env: Env, admin: Address, to: Address, amount: i128) -> Result<(), Error> {
         let stored = load_admin(&env)?;
         if admin != stored {
@@ -168,16 +182,18 @@ impl Vault {
             return Err(Error::Unauthorized);
         }
         admin.require_auth();
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+        let current = Self::get_balance(env.clone());
+        if amount > current {
+            return Err(Error::InsufficientBalance);
+        }
         let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
-        token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &market_id, &amount);
-        let balance = Self::get_balance(env.clone()) - amount;
+        token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &to, &amount);
+        let balance = current - amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
-
-        let key = (STORAGE_KEY_MARKETS, market_id.clone());
-        env.storage().persistent().set(&key, &true);
-        env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_TO);
-
-        env.events().publish((EVENT_MARKET_SEEDED, market_id), amount);
+        env.events().publish((EVENT_WITHDRAW, to), (admin, amount, balance));
         Ok(())
     }
 
@@ -233,9 +249,9 @@ impl Vault {
             return Err(Error::Unauthorized);
         }
         new_admin.require_auth();
+        // No state change before this return: a failed invocation rolls back
+        // its writes and events, so cleanup here would never persist.
         if env.ledger().timestamp() > pending.expires_at {
-            env.storage().instance().remove(&STORAGE_KEY_PENDING_ADMIN);
-            AdminProposalExpired { new_admin, expires_at: pending.expires_at }.publish(&env);
             return Err(Error::ProposalExpired);
         }
         if env.ledger().timestamp() < pending.ready_at {

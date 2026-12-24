@@ -110,16 +110,20 @@ const MAX_FEE_BPS: u32 = 1_000;
 /// Pre-expiry prints are not a choice: the last print at or before expiry
 /// is the price the market was actually trading at when it closed.
 const PRICE_FRESHNESS_WINDOW_SECS: u64 = 300;
-/// Upper bound on `expiry` and on `grace_period`, so that
-/// `expiry + grace_period` can never overflow `u64` — otherwise `cancel()`,
-/// the permissionless liveness backstop, could trap forever and strand
-/// every holder's funds. Both are capped at `u64::MAX / 2`, which leaves
-/// their sum representable with room to spare.
-const MAX_EXPIRY: u64 = u64::MAX / 2;
-const MAX_GRACE_PERIOD: u64 = u64::MAX / 2;
-/// How long a pending admin proposal stays acceptable. Mirrors
-/// `polaris-vault`'s `ADMIN_PROPOSAL_TTL_SECS` (#153).
-const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+/// Product limits on `expiry` and `grace_period`. `cancel()` is the
+/// liveness backstop, but a backstop set centuries out is no backstop: a
+/// market whose oracles never agree would lock every holder's collateral
+/// effectively forever. So the deployer's config must be bounded here, at
+/// init, not discovered after funds are in:
+/// - `expiry` must be no more than `MAX_EXPIRY_HORIZON_SECS` (2 years)
+///   after the current ledger time.
+/// - `grace_period` must be no more than `MAX_GRACE_PERIOD_SECS` (30 days).
+///
+/// Because both are bounded relative to `now`, `expiry + grace_period`
+/// stays far below `u64::MAX` and `cancel()` cannot overflow.
+const DAY_SECS: u64 = 86_400;
+const MAX_EXPIRY_HORIZON_SECS: u64 = 2 * 365 * DAY_SECS;
+const MAX_GRACE_PERIOD_SECS: u64 = 30 * DAY_SECS;
 /// Instance/persistent storage TTL bump (ledgers), applied on every write.
 const BUMP_TO: u32 = 535_680; // ~31 days at 5s/ledger
 const BUMP_THRESHOLD: u32 = 500_000;
@@ -663,10 +667,13 @@ impl PolarisMarket {
     /// - `InvalidStrikePrice` — `strike_price <= 0`: no real price could
     ///   ever resolve below it, so the outcome would be fixed in advance.
     /// - `InvalidExpiry` — `expiry` is not strictly in the future: the
-    ///   market would be settleable before anyone could trade it.
+    ///   market would be settleable before anyone could trade it. Or
+    ///   `expiry > now + MAX_EXPIRY_HORIZON_SECS` (2 years): the cancel
+    ///   backstop would sit too far out to protect holders.
     /// - `InvalidGracePeriod` — `grace_period == 0`: `cancel` would become
     ///   callable the same instant `settle` does, letting anyone void the
-    ///   market in a race against the honest settlement.
+    ///   market in a race against the honest settlement. Or
+    ///   `grace_period > MAX_GRACE_PERIOD_SECS` (30 days).
     /// - `InvalidFeedId` — `feed_id == 0`, the zero value of an unset
     ///   field rather than a real Lazer feed.
     /// - `InvalidFeeBps` — `base_fee_bps > MAX_FEE_BPS` (1000 bps = 10%),
@@ -719,10 +726,11 @@ impl PolarisMarket {
         if strike_price <= 0 {
             return Err(Error::InvalidStrikePrice);
         }
-        if expiry <= env.ledger().timestamp() || expiry > MAX_EXPIRY {
+        let now = env.ledger().timestamp();
+        if expiry <= now || expiry > now.saturating_add(MAX_EXPIRY_HORIZON_SECS) {
             return Err(Error::InvalidExpiry);
         }
-        if grace_period == 0 || grace_period > MAX_GRACE_PERIOD {
+        if grace_period == 0 || grace_period > MAX_GRACE_PERIOD_SECS {
             return Err(Error::InvalidGracePeriod);
         }
         if feed_id == 0 {
