@@ -2207,10 +2207,50 @@ fn init_rejects_oversize_expiry_and_grace_period() {
 }
 
 #[test]
+fn init_enforces_expiry_horizon_and_grace_period_product_limits() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let now = 1_000_000u64;
+    env.ledger().set_timestamp(now);
+    let admin = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(admin.clone());
+    let token_id = sac.address();
+    token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000_000);
+    let lazer_id = env.register(mock_lazer::MockLazer, ());
+    let reflector_id = env.register(mock_sep40::MockSep40, ());
+    let reflector_config = default_reflector_config(&env, &reflector_id);
+    let fresh = || PolarisMarketClient::new(&env, &env.register(PolarisMarket, ()));
+    let init = |c: &PolarisMarketClient, expiry: u64, grace: u64| {
+        c.try_initialize(
+            &admin, &token_id, &6_000_000i128, &expiry, &grace, &lazer_id, &FEED_ID, &100u32, &20u32,
+            &treasury, &1000i128, &reflector_config, &None,
+        )
+    };
+    let at_limit_expiry = now + MAX_EXPIRY_HORIZON_SECS;
+    let at_limit_grace = MAX_GRACE_PERIOD_SECS;
+
+    // expiry: exactly at the 2-year horizon is accepted, one second past is not.
+    assert!(init(&fresh(), at_limit_expiry, 3600).is_ok(), "expiry at the horizon is allowed");
+    assert_eq!(
+        init(&fresh(), at_limit_expiry + 1, 3600),
+        Err(Ok(Error::InvalidExpiry)),
+        "expiry one second past the horizon is rejected"
+    );
+
+    // grace period: exactly 30 days is accepted, one second past is not.
+    assert!(init(&fresh(), now + DAY, at_limit_grace).is_ok(), "grace at the limit is allowed");
+    assert_eq!(
+        init(&fresh(), now + DAY, at_limit_grace + 1),
+        Err(Ok(Error::InvalidGracePeriod)),
+        "grace one second past the limit is rejected"
+    );
+}
+
+#[test]
 fn cancel_works_at_maximum_allowed_expiry_and_grace() {
     // The permissionless backstop must still fire for a market initialized
-    // at the largest bounds `initialize` accepts — the overflow this guards
-    // against would have made `cancel` trap forever.
+    // at the largest bounds `initialize` accepts.
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_timestamp(1_000_000);
@@ -2224,8 +2264,8 @@ fn cancel_works_at_maximum_allowed_expiry_and_grace() {
     let market_id = env.register(PolarisMarket, ());
     let client = PolarisMarketClient::new(&env, &market_id);
 
-    let expiry = u64::MAX / 2;
-    let grace = u64::MAX / 2;
+    let expiry = env.ledger().timestamp() + MAX_EXPIRY_HORIZON_SECS;
+    let grace = MAX_GRACE_PERIOD_SECS;
     client.initialize(
         &admin,
         &token_id,
