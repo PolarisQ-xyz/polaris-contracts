@@ -10,17 +10,47 @@
 //!   Reflector `Other("XLM")`, RedStone `Stellar(<native XLM SAC>)` (see
 //!   `polaris_ctf_math::OracleFeedConfig::asset`). Only `custom` takes a
 //!   caller-chosen asset;
-//! - `max_staleness_secs > 0`, `1 <= tolerance_bps <= 10_000` (the
-//!   contracts store `tolerance_bps` unvalidated: `0` would reject every
-//!   settle on any divergence, above `10_000` accepts any price), and a
-//!   `price_oracle` `feed_id != 0` (`InvalidFeedId`).
+//! - `1 <= max_staleness_secs <= MAX_STALENESS_SECS`,
+//!   `1 <= tolerance_bps <= MAX_TOLERANCE_BPS` (the same
+//!   `polaris_ctf_math` constants both contracts' `initialize` enforces),
+//!   and a `price_oracle` `feed_id != 0` (`InvalidFeedId`).
 //!
 //! What can't be checked offline: that `max_staleness_secs` is at least
 //! the oracle's live `resolution()`. `initialize` rejects that with
 //! `InvalidReflectorConfig`/`InvalidRedstoneConfig`.
 
+use polaris_ctf_math::{MAX_STALENESS_SECS, MAX_TOLERANCE_BPS};
 use serde_json::{json, Value};
 use std::fmt;
+
+pub const USAGE: &str = "\
+Usage:
+  polaris-oracle-config feed --network <testnet|mainnet> --provider <reflector|redstone|custom> \\
+      [--contract <C...>] [--asset <stellar:C...|other:SYMBOL>] \\
+      --max-staleness-secs <N> --tolerance-bps <N>
+  polaris-oracle-config price-oracle --network <testnet|mainnet> \\
+      --lazer-contract <C...> --feed-id <N> \\
+      [--reflector-contract <C...>] --reflector-max-staleness-secs <N> --reflector-tolerance-bps <N> \\
+      [--redstone-contract <C...>] --redstone-max-staleness-secs <N> --redstone-tolerance-bps <N>
+
+`feed` builds one OracleFeedConfig: polaris-market's --reflector or --redstone.
+`price-oracle` builds polaris-perpetual's --price_oracle (Reflector + RedStone legs).
+
+--contract defaults to the provider's known deployment where there is one
+(Reflector on testnet, RedStone on mainnet). --asset is only accepted with
+--provider custom: reflector and redstone always use the asset variant each
+really keys XLM under.
+
+Example:
+  stellar contract invoke --id <MARKET> --network testnet -- initialize ... \\
+    --reflector \"$(polaris-oracle-config feed --network testnet --provider reflector \\
+                    --max-staleness-secs 600 --tolerance-bps 150)\"";
+
+/// Whether the command line asks for usage: `-h`/`--help` anywhere, so
+/// `<command> --help` works too, or `help` as the command.
+pub fn wants_help(args: &[String]) -> bool {
+    args.first().is_some_and(|a| a == "help") || args.iter().any(|a| a == "-h" || a == "--help")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
@@ -149,6 +179,9 @@ pub fn symbol(s: &str) -> Result<String, String> {
 pub fn max_staleness_secs(s: &str) -> Result<u64, String> {
     match s.trim().parse::<u64>() {
         Ok(0) => Err("max_staleness_secs must be > 0: a zero window rejects every price".into()),
+        Ok(v) if v > MAX_STALENESS_SECS => Err(format!(
+            "max_staleness_secs must be <= {MAX_STALENESS_SECS} (on-chain MAX_STALENESS_SECS): initialize rejects anything above it"
+        )),
         Ok(v) => Ok(v),
         Err(_) => Err(format!(
             "max_staleness_secs `{}` is not a whole number of seconds",
@@ -159,9 +192,11 @@ pub fn max_staleness_secs(s: &str) -> Result<u64, String> {
 
 pub fn tolerance_bps(s: &str) -> Result<u32, String> {
     match s.trim().parse::<u32>() {
-        Ok(v @ 1..=10_000) => Ok(v),
         Ok(0) => Err("tolerance_bps must be >= 1: 0 rejects any divergence at all between oracles".into()),
-        Ok(_) => Err("tolerance_bps must be <= 10000 (100%): above that the cross-check accepts any price".into()),
+        Ok(v) if v > MAX_TOLERANCE_BPS => Err(format!(
+            "tolerance_bps must be <= {MAX_TOLERANCE_BPS} (on-chain MAX_TOLERANCE_BPS): initialize rejects anything above it"
+        )),
+        Ok(v) => Ok(v),
         Err(_) => Err(format!(
             "tolerance_bps `{}` is not a whole number of basis points",
             s.trim()

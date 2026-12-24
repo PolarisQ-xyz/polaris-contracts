@@ -48,19 +48,18 @@ fn build_payload_with_feed_ts(
 
 const FEED_ID: u32 = 100;
 const REFLECTOR_DECIMALS: u32 = 14;
-const REFLECTOR_RESOLUTION_SECS: u32 = 300;
 const REFLECTOR_MAX_STALENESS_SECS: u64 = 600;
 const REFLECTOR_TOLERANCE_BPS: u32 = 150;
 
-struct Harness {
-    env: Env,
-    market_id: Address,
-    lazer_id: Address,
-    reflector_id: Address,
-    redstone_id: Address,
-    token_id: Address,
-    admin: Address,
-    treasury: Address,
+pub(super) struct Harness {
+    pub(super) env: Env,
+    pub(super) market_id: Address,
+    pub(super) lazer_id: Address,
+    pub(super) reflector_id: Address,
+    pub(super) redstone_id: Address,
+    pub(super) token_id: Address,
+    pub(super) admin: Address,
+    pub(super) treasury: Address,
 }
 
 fn default_price_oracle(env: &Env, lazer_id: &Address, reflector_id: &Address, redstone_id: &Address) -> PriceOracleConfig {
@@ -92,7 +91,7 @@ fn setup(initial_liquidity: i128, with_oracle: bool) -> Harness {
 
 /// `setup` with an explicit fee curve — for the degenerate configs
 /// (`min == base`, and `base == 0`) that `initialize` also accepts.
-fn setup_with_fees(initial_liquidity: i128, with_oracle: bool, base_fee_bps: u32, min_fee_bps: u32) -> Harness {
+pub(super) fn setup_with_fees(initial_liquidity: i128, with_oracle: bool, base_fee_bps: u32, min_fee_bps: u32) -> Harness {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_timestamp(1_000_000);
@@ -104,9 +103,9 @@ fn setup_with_fees(initial_liquidity: i128, with_oracle: bool, base_fee_bps: u32
     let token_id = sac.address();
     let token_admin = token::StellarAssetClient::new(&env, &token_id);
 
-    let lazer_id = env.register(mock_lazer::MockLazer, ());
-    let reflector_id = env.register(mock_sep40::MockSep40, ());
-    let redstone_id = env.register(mock_sep40::MockSep40, ());
+    let lazer_id = register_lazer(&env);
+    let reflector_id = register_sep40(&env);
+    let redstone_id = register_sep40(&env);
     let market_id = env.register(PolarisPerpetual, ());
 
     token_admin.mint(&admin, &(initial_liquidity * 1000));
@@ -151,80 +150,6 @@ fn set_redstone_price_cents(h: &Harness, cents: i128) {
     client.set_price(&asset, &price, &h.env.ledger().timestamp());
 }
 
-mod mock_lazer {
-    use soroban_sdk::{contract, contractimpl, Bytes, Env};
-
-    #[contract]
-    pub struct MockLazer;
-
-    #[contractimpl]
-    impl MockLazer {
-        pub fn verify_update(_env: Env, data: Bytes) -> Bytes {
-            data
-        }
-    }
-}
-
-/// A mock of the generic SEP-40 interface — reused for both the Reflector
-/// and RedStone legs (two independent registered instances), since both
-/// real providers implement the identical interface. See
-/// `polaris-market/src/test.rs`'s identically-named module for the fuller
-/// rationale.
-mod mock_sep40 {
-    use polaris_ctf_math::sep40::{Asset, PriceData};
-    use soroban_sdk::{contract, contractimpl, symbol_short, Env, Map};
-
-    const PRICES_KEY: soroban_sdk::Symbol = symbol_short!("px");
-    const DECIMALS_KEY: soroban_sdk::Symbol = symbol_short!("dec");
-    const RESOLUTION_KEY: soroban_sdk::Symbol = symbol_short!("res");
-
-    #[contract]
-    pub struct MockSep40;
-
-    #[contractimpl]
-    impl MockSep40 {
-        /// Keyed by `asset`, like the real SEP-40 providers — a price set for
-        /// one asset is invisible to `lastprice` for any other, so a
-        /// mis-configured `OracleFeedConfig.asset` fails a test instead of
-        /// silently passing.
-        pub fn set_price(env: Env, asset: Asset, price: i128, timestamp: u64) {
-            let mut prices = Self::prices(&env);
-            prices.set(asset, (price, timestamp));
-            env.storage().instance().set(&PRICES_KEY, &prices);
-        }
-
-        /// Clears every asset's price — the mock is a single shared instance,
-        /// so "no price yet" is a whole-contract state, not a per-asset one.
-        pub fn set_none(env: Env) {
-            env.storage().instance().remove(&PRICES_KEY);
-        }
-
-        pub fn set_decimals(env: Env, decimals: u32) {
-            env.storage().instance().set(&DECIMALS_KEY, &decimals);
-        }
-
-        pub fn set_resolution(env: Env, resolution: u32) {
-            env.storage().instance().set(&RESOLUTION_KEY, &resolution);
-        }
-
-        pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
-            Self::prices(&env).get(asset).map(|(price, timestamp)| PriceData { price, timestamp })
-        }
-
-        pub fn decimals(env: Env) -> u32 {
-            env.storage().instance().get(&DECIMALS_KEY).unwrap_or(super::REFLECTOR_DECIMALS)
-        }
-
-        pub fn resolution(env: Env) -> u32 {
-            env.storage().instance().get(&RESOLUTION_KEY).unwrap_or(super::REFLECTOR_RESOLUTION_SECS)
-        }
-
-        fn prices(env: &Env) -> Map<Asset, (i128, u64)> {
-            env.storage().instance().get(&PRICES_KEY).unwrap_or_else(|| Map::new(env))
-        }
-    }
-}
-
 fn assert_solvent(h: &Harness) {
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
     let m = client.get_market();
@@ -266,9 +191,9 @@ fn init_rejects_an_oversize_staleness_window_on_either_leg() {
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token_id = sac.address();
     token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000_000);
-    let lazer_id = env.register(mock_lazer::MockLazer, ());
-    let reflector_id = env.register(mock_sep40::MockSep40, ());
-    let redstone_id = env.register(mock_sep40::MockSep40, ());
+    let lazer_id = register_lazer(&env);
+    let reflector_id = register_sep40(&env);
+    let redstone_id = register_sep40(&env);
 
     let mut wide_reflector = default_price_oracle(&env, &lazer_id, &reflector_id, &redstone_id);
     wide_reflector.reflector.max_staleness_secs = MAX_STALENESS_SECS + 1;
@@ -329,6 +254,25 @@ fn transfer_to_self_is_a_noop() {
     client.transfer(&alice, &alice, &Prediction::Yes, &400);
     assert_eq!(client.get_position(&alice), (1_000, 1_000));
     assert_solvent(&h);
+}
+
+#[test]
+fn transfer_bumps_the_instance_ttl() {
+    let h = setup(10_000, true);
+    let alice = Address::generate(&h.env);
+    let bob = Address::generate(&h.env);
+    fund(&h, &alice, 5_000);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+
+    client.split(&alice, &1_000);
+    // Age the instance until its TTL is below the bump threshold, so a
+    // transfer that failed to bump it would leave it below the threshold.
+    let start = h.env.ledger().sequence();
+    h.env.ledger().set_sequence_number(start + BUMP_TO - 1_000);
+    client.transfer(&alice, &bob, &Prediction::Yes, &400);
+
+    let ttl = h.env.storage().instance().get_ttl();
+    assert!(ttl >= BUMP_THRESHOLD, "transfer must bump the instance TTL, got {ttl}");
 }
 
 // ---------- split / merge / buy / sell — identical mechanics to polaris-market ----------
@@ -668,4 +612,124 @@ fn renamed_error_variants_keep_their_wire_codes() {
     assert_eq!(Error::ReflectorDecimalsDriftedSinceInit as u32, 25);
     assert_eq!(Error::RedstoneDecimalsOutOfRange as u32, 28);
     assert_eq!(Error::RedstoneDecimalsDriftedSinceInit as u32, 29);
+}
+
+// ---------- checkpoint ordering and future bound ----------
+
+/// $10.00 at exponent -5, matching the SEP-40 legs seeded by `setup`.
+const CHECKPOINT_PRICE: i64 = 1_000_000;
+const CHECKPOINT_EXPONENT: i16 = -5;
+
+fn checkpoint_payload(h: &Harness, feed_ts_secs: u64) -> Bytes {
+    Bytes::from_slice(&h.env, &build_payload(FEED_ID, CHECKPOINT_PRICE, CHECKPOINT_EXPONENT, feed_ts_secs * 1_000_000))
+}
+
+#[test]
+fn replayed_checkpoint_returns_stale_checkpoint() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    let payload = checkpoint_payload(&h, now);
+
+    client.record_price_checkpoint(&payload);
+    assert_eq!(client.get_market().last_price_at, now);
+
+    assert_eq!(client.try_record_price_checkpoint(&payload), Err(Ok(Error::StaleCheckpoint)));
+    let older = checkpoint_payload(&h, now - 1);
+    assert_eq!(client.try_record_price_checkpoint(&older), Err(Ok(Error::StaleCheckpoint)));
+}
+
+#[test]
+fn replayed_checkpoint_is_rejected_before_the_corroboration_reads() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+    let payload = checkpoint_payload(&h, now);
+    client.record_price_checkpoint(&payload);
+
+    // Both SEP-40 legs now diverge wildly. If the replay check still ran
+    // after them this would be `OracleDivergence`; it must be the cheap
+    // `StaleCheckpoint` instead.
+    set_reflector_price_cents(&h, 5_000);
+    set_redstone_price_cents(&h, 5_000);
+    assert_eq!(client.try_record_price_checkpoint(&payload), Err(Ok(Error::StaleCheckpoint)));
+}
+
+#[test]
+fn lazer_print_future_bound_matches_sep40_skew() {
+    let h = setup(10_000, true);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    let now = h.env.ledger().timestamp();
+
+    let too_far = checkpoint_payload(&h, now + MAX_FUTURE_SKEW_SECS + 1);
+    assert_eq!(client.try_record_price_checkpoint(&too_far), Err(Ok(Error::FuturePrice)));
+
+    let at_bound = checkpoint_payload(&h, now + MAX_FUTURE_SKEW_SECS);
+    client.record_price_checkpoint(&at_bound);
+    assert_eq!(client.get_market().last_price_at, now + MAX_FUTURE_SKEW_SECS);
+}
+
+// ---------- init event carries the oracle wiring ----------
+
+fn init_event_oracle_fields(h: &Harness) -> (Option<u32>, Option<Address>) {
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::{IntoVal, TryFromVal, Val};
+    let init = symbol_short!("init");
+    let (_, _, data) = h
+        .env
+        .events()
+        .all()
+        .iter()
+        .find(|(contract, topics, _)| {
+            *contract == h.market_id && topics.first().map(|t| t.shallow_eq(&init.into_val(&h.env))).unwrap_or(false)
+        })
+        .expect("init event");
+    let fields: (i128, u32, u32, Address, Address, Address, Option<u32>, Option<Address>) =
+        <_ as TryFromVal<Env, Val>>::try_from_val(&h.env, &data).unwrap();
+    (fields.6, fields.7)
+}
+
+#[test]
+fn init_event_reports_configured_price_oracle() {
+    let h = setup(10_000, true);
+    assert_eq!(init_event_oracle_fields(&h), (Some(FEED_ID), Some(h.lazer_id.clone())));
+}
+
+#[test]
+fn init_event_reports_no_price_oracle() {
+    let h = setup(10_000, false);
+    assert_eq!(init_event_oracle_fields(&h), (None, None));
+}
+
+// ---------- get_pool_growth parity with polaris-market ----------
+
+#[test]
+fn get_pool_growth_matches_shared_math_and_identity() {
+    let h = setup(10_000, false);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+
+    let fresh = client.get_pool_growth();
+    assert_eq!(fresh, polaris_ctf_math::pool_growth(10_000, 10_000, 10_000));
+    assert_eq!(fresh.fee_growth, 0);
+    assert_eq!(fresh.price_effect, 0);
+
+    let user = Address::generate(&h.env);
+    fund(&h, &user, 2_000);
+    client.buy(&user, &Prediction::Yes, &1_000, &0);
+    client.sell(&user, &Prediction::Yes, &500, &0);
+
+    let m = client.get_market();
+    let g = client.get_pool_growth();
+    assert_eq!(g, polaris_ctf_math::pool_growth(m.pool_yes, m.pool_no, m.initial_liquidity));
+    assert_eq!(g.pool_value, g.initial_liquidity + g.fee_growth + g.price_effect);
+    assert!(g.fee_growth > 0);
+    assert!(g.price_effect <= 0);
+}
+
+#[test]
+fn get_pool_growth_returns_market_not_open_after_terminate() {
+    let h = setup(10_000, false);
+    let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
+    client.terminate(&h.admin);
+    assert_eq!(client.try_get_pool_growth(), Err(Ok(Error::MarketNotOpen)));
 }
