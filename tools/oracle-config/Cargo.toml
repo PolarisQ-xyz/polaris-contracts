@@ -23,5 +23,5 @@ stellar-strkey = "0.0.16"
 # vendored wasm spec (polaris-interface), parsed by soroban-spec-tools, the
 # same library the `stellar` CLI uses to turn a JSON argument into XDR.
 polaris-interface = { path = "../../interface" }
-soroban-spec = "26.1.1"
+soroban-spec = "30.1.0"
 soroban-spec-tools = "26"
