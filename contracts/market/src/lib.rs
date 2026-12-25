@@ -78,8 +78,8 @@
 //! `price(asset, timestamp)`) and enforces the identical bound on it.
 
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token, Address,
-    Bytes, Env, Symbol,
+    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token, Address, Bytes, Env,
+    Symbol,
 };
 
 use pyth_lazer_stellar_sdk::PythLazerClient;
@@ -90,12 +90,12 @@ mod events;
 // carried inline here — a pure, behavior-preserving extraction (re-run
 // this crate's full test suite after touching this file; every number
 // must come out identical).
-use polaris_ctf_math::{
-    apply_fee, cpmm_out, cpmm_sell_out, effective_fee_bps as shared_effective_fee_bps, reflector_price_to_cents,
-    sep40::Sep40Client, to_cents, verify_oracle_corroboration, OracleCheckError, OracleFeedConfig,
-    MAX_STALENESS_SECS, MAX_TOLERANCE_BPS, pool_growth,
-};
 pub use polaris_ctf_math::PoolGrowth;
+use polaris_ctf_math::{
+    apply_fee, cpmm_out, cpmm_sell_out, effective_fee_bps as shared_effective_fee_bps, pool_growth,
+    reflector_price_to_cents, sep40::Sep40Client, to_cents, verify_oracle_corroboration, OracleCheckError,
+    OracleFeedConfig, MAX_STALENESS_SECS, MAX_TOLERANCE_BPS,
+};
 
 /// Protocol fee ceiling: 1000 bps = 10%.
 const MAX_FEE_BPS: u32 = 1_000;
@@ -410,9 +410,7 @@ pub enum DataKey {
 }
 
 fn touch(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(BUMP_THRESHOLD, BUMP_TO);
+    env.storage().instance().extend_ttl(BUMP_THRESHOLD, BUMP_TO);
 }
 
 fn load_market(env: &Env) -> Result<Market, Error> {
@@ -460,9 +458,7 @@ fn set_balance(env: &Env, side: Prediction, addr: &Address, amount: i128) {
         env.storage().persistent().remove(&key);
     } else {
         env.storage().persistent().set(&key, &amount);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, BUMP_THRESHOLD, BUMP_TO);
+        env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_TO);
     }
 }
 
@@ -811,15 +807,14 @@ impl PolarisMarket {
             }
             env.storage().instance().set(
                 &DataKey::Redstone,
-                &RedstoneOracle { config: cfg.clone(), decimals_at_init: redstone_decimals_at_init },
+                &RedstoneOracle {
+                    config: cfg.clone(),
+                    decimals_at_init: redstone_decimals_at_init,
+                },
             );
         }
 
-        token::Client::new(&env, &collateral).transfer(
-            &admin,
-            &env.current_contract_address(),
-            &initial_liquidity,
-        );
+        token::Client::new(&env, &collateral).transfer(&admin, &env.current_contract_address(), &initial_liquidity);
 
         let market = Market {
             admin,
@@ -908,10 +903,16 @@ impl PolarisMarket {
         let expires_at = env.ledger().timestamp() + ADMIN_PROPOSAL_TTL_SECS;
         env.storage().instance().set(
             &DataKey::PendingAdminProposal,
-            &PendingAdmin { proposed: proposed.clone(), expires_at },
+            &PendingAdmin {
+                proposed: proposed.clone(),
+                expires_at,
+            },
         );
         touch(&env);
-        events::Propose { proposed: proposed.clone() }.publish(&env);
+        events::Propose {
+            proposed: proposed.clone(),
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -980,8 +981,10 @@ impl PolarisMarket {
         m.base_fee_bps = base_fee_bps;
         m.min_fee_bps = min_fee_bps;
         save_market(&env, &m);
-        env.events()
-            .publish((symbol_short!("fee_set"),), (old_base, old_min, base_fee_bps, min_fee_bps));
+        env.events().publish(
+            (symbol_short!("fee_set"),),
+            (old_base, old_min, base_fee_bps, min_fee_bps),
+        );
         Ok(())
     }
 
@@ -999,16 +1002,17 @@ impl PolarisMarket {
             return Err(Error::InvalidAmount);
         }
 
-        token::Client::new(&env, &m.collateral).transfer(
-            &user,
-            &env.current_contract_address(),
-            &amount,
-        );
+        token::Client::new(&env, &m.collateral).transfer(&user, &env.current_contract_address(), &amount);
         credit(&env, Prediction::Yes, &user, amount);
         credit(&env, Prediction::No, &user, amount);
         m.total_supply += amount;
         save_market(&env, &m);
-        events::Split { user, amount, total_supply: m.total_supply }.publish(&env);
+        events::Split {
+            user,
+            amount,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1028,14 +1032,15 @@ impl PolarisMarket {
         debit(&env, Prediction::Yes, &user, amount)?;
         debit(&env, Prediction::No, &user, amount)?;
 
-        token::Client::new(&env, &m.collateral).transfer(
-            &env.current_contract_address(),
-            &user,
-            &amount,
-        );
+        token::Client::new(&env, &m.collateral).transfer(&env.current_contract_address(), &user, &amount);
         m.total_supply -= amount;
         save_market(&env, &m);
-        events::Merge { user, amount, total_supply: m.total_supply }.publish(&env);
+        events::Merge {
+            user,
+            amount,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1064,11 +1069,7 @@ impl PolarisMarket {
         let (reserve_in, reserve_out) = reserves(&m, unwanted);
         let fee_bps = effective_fee_bps(&m);
 
-        token::Client::new(&env, &m.collateral).transfer(
-            &user,
-            &env.current_contract_address(),
-            &collateral_amount,
-        );
+        token::Client::new(&env, &m.collateral).transfer(&user, &env.current_contract_address(), &collateral_amount);
         credit(&env, Prediction::Yes, &user, collateral_amount);
         credit(&env, Prediction::No, &user, collateral_amount);
         m.total_supply += collateral_amount;
@@ -1129,11 +1130,7 @@ impl PolarisMarket {
         set_reserve(&mut m, prediction, reserve_in + shares_in - collateral_out);
         set_reserve(&mut m, opposite, reserve_out - collateral_out);
 
-        token::Client::new(&env, &m.collateral).transfer(
-            &env.current_contract_address(),
-            &user,
-            &collateral_out,
-        );
+        token::Client::new(&env, &m.collateral).transfer(&env.current_contract_address(), &user, &collateral_out);
         m.total_supply -= collateral_out;
 
         save_market(&env, &m);
@@ -1184,13 +1181,7 @@ impl PolarisMarket {
     }
 
     /// Move a share balance between addresses — the tradability primitive.
-    pub fn transfer(
-        env: Env,
-        from: Address,
-        to: Address,
-        prediction: Prediction,
-        amount: i128,
-    ) -> Result<(), Error> {
+    pub fn transfer(env: Env, from: Address, to: Address, prediction: Prediction, amount: i128) -> Result<(), Error> {
         from.require_auth();
         load_market(&env)?; // must be initialized
         if amount <= 0 {
@@ -1209,7 +1200,13 @@ impl PolarisMarket {
         }
         debit(&env, prediction, &from, amount)?;
         credit(&env, prediction, &to, amount);
-        events::Xfer { from, to, prediction, amount }.publish(&env);
+        events::Xfer {
+            from,
+            to,
+            prediction,
+            amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1266,9 +1263,7 @@ impl PolarisMarket {
     fn lazer_settlement_price(env: &Env, m: &Market, payload: &Bytes) -> Result<(i128, u64), Error> {
         let now = env.ledger().timestamp();
         let client = PythLazerClient::new(env, &m.lazer_contract);
-        let verified = client
-            .verify_update(payload)
-            .map_err(|_| Error::InvalidPayload)?;
+        let verified = client.verify_update(payload).map_err(|_| Error::InvalidPayload)?;
 
         let feed = verified
             .feeds
@@ -1407,13 +1402,7 @@ impl PolarisMarket {
     /// Shared tail of both settlement paths (`settle`/`settle_via_reflector`)
     /// — once a final price has cleared every configured oracle check,
     /// finalizing is identical regardless of which path produced it.
-    fn finalize_settlement(
-        env: &Env,
-        m: &mut Market,
-        final_cents: i128,
-        price_ts: u64,
-        source: SettlementSource,
-    ) {
+    fn finalize_settlement(env: &Env, m: &mut Market, final_cents: i128, price_ts: u64, source: SettlementSource) {
         m.final_price = final_cents;
         m.status = outcome_for(final_cents, m.strike_price);
 
@@ -1424,7 +1413,12 @@ impl PolarisMarket {
         m.pool_no = 0;
 
         save_market(env, m);
-        events::Settle { status: m.status, final_cents, source }.publish(env);
+        events::Settle {
+            status: m.status,
+            final_cents,
+            source,
+        }
+        .publish(env);
     }
 
     /// Permissionless liveness backstop: if nobody ever settles, anyone can
@@ -1451,7 +1445,12 @@ impl PolarisMarket {
         m.status = MarketStatus::Cancelled;
 
         save_market(&env, &m);
-        events::Cancel { treasury: m.treasury.clone(), swept_yes, swept_no }.publish(&env);
+        events::Cancel {
+            treasury: m.treasury.clone(),
+            swept_yes,
+            swept_no,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1515,14 +1514,17 @@ impl PolarisMarket {
             return Err(Error::NothingToRedeem);
         }
 
-        token::Client::new(&env, &m.collateral).transfer(
-            &env.current_contract_address(),
-            &user,
-            &payout,
-        );
+        token::Client::new(&env, &m.collateral).transfer(&env.current_contract_address(), &user, &payout);
         m.total_supply -= payout;
         save_market(&env, &m);
-        events::Redeem { user, payout, by, bn, total_supply: m.total_supply }.publish(&env);
+        events::Redeem {
+            user,
+            payout,
+            by,
+            bn,
+            total_supply: m.total_supply,
+        }
+        .publish(&env);
         Ok(payout)
     }
 

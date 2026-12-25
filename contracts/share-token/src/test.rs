@@ -10,7 +10,11 @@ fn setup() -> (Env, ShareTokenClient<'static>, Address) {
     let id = env.register(ShareToken, ());
     let client = ShareTokenClient::new(&env, &id);
     let minter = Address::generate(&env);
-    client.initialize(&minter, &String::from_str(&env, "YES share"), &String::from_str(&env, "YES"));
+    client.initialize(
+        &minter,
+        &String::from_str(&env, "YES share"),
+        &String::from_str(&env, "YES"),
+    );
     (env, client, minter)
 }
 
@@ -36,13 +40,20 @@ fn transfer_over_balance_fails() {
 #[test]
 fn approve_and_transfer_from() {
     let (env, c, _) = setup();
-    let (a, b, s) = (Address::generate(&env), Address::generate(&env), Address::generate(&env));
+    let (a, b, s) = (
+        Address::generate(&env),
+        Address::generate(&env),
+        Address::generate(&env),
+    );
     c.mint(&a, &100);
     c.approve(&a, &s, &50, &1000);
     c.transfer_from(&s, &a, &b, &30);
     assert_eq!(c.allowance(&a, &s), 20);
     assert_eq!(c.balance(&b), 30);
-    assert_eq!(c.try_transfer_from(&s, &a, &b, &21), Err(Ok(Error::InsufficientAllowance)));
+    assert_eq!(
+        c.try_transfer_from(&s, &a, &b, &21),
+        Err(Ok(Error::InsufficientAllowance))
+    );
 }
 
 #[test]

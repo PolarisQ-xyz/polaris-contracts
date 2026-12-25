@@ -36,11 +36,16 @@ mod mock_sep40 {
         }
 
         pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
-            Self::prices(&env).get(asset).map(|(price, timestamp)| PriceData { price, timestamp })
+            Self::prices(&env)
+                .get(asset)
+                .map(|(price, timestamp)| PriceData { price, timestamp })
         }
 
         pub fn decimals(env: Env) -> u32 {
-            env.storage().instance().get(&DECIMALS_KEY).unwrap_or(super::REFLECTOR_DECIMALS)
+            env.storage()
+                .instance()
+                .get(&DECIMALS_KEY)
+                .unwrap_or(super::REFLECTOR_DECIMALS)
         }
 
         pub fn resolution(_env: Env) -> u32 {
@@ -48,7 +53,10 @@ mod mock_sep40 {
         }
 
         fn prices(env: &Env) -> Map<Asset, (i128, u64)> {
-            env.storage().instance().get(&PRICES_KEY).unwrap_or_else(|| Map::new(env))
+            env.storage()
+                .instance()
+                .get(&PRICES_KEY)
+                .unwrap_or_else(|| Map::new(env))
         }
     }
 }
@@ -89,7 +97,15 @@ fn ctx() -> Ctx {
     let lazer_id = env.register(mock_lazer::MockLazer, ());
     let reflector_id = env.register(mock_sep40::MockSep40, ());
     let redstone_id = env.register(mock_sep40::MockSep40, ());
-    Ctx { env, admin, treasury, token_id, lazer_id, reflector_id, redstone_id }
+    Ctx {
+        env,
+        admin,
+        treasury,
+        token_id,
+        lazer_id,
+        reflector_id,
+        redstone_id,
+    }
 }
 
 fn oracle(c: &Ctx) -> PriceOracleConfig {
@@ -128,17 +144,40 @@ fn try_init(
     price_oracle: Option<PriceOracleConfig>,
 ) -> Result<Result<(), soroban_sdk::ConversionError>, Result<Error, soroban_sdk::InvokeError>> {
     let id = c.env.register(PolarisPerpetual, ());
-    PolarisPerpetualClient::new(&c.env, &id)
-        .try_initialize(&c.admin, &c.token_id, &base, &min, &c.treasury, &liquidity, &price_oracle)
+    PolarisPerpetualClient::new(&c.env, &id).try_initialize(
+        &c.admin,
+        &c.token_id,
+        &base,
+        &min,
+        &c.treasury,
+        &liquidity,
+        &price_oracle,
+    )
 }
 
 #[test]
 fn init_rejects_bad_fee_and_liquidity_params() {
     let c = ctx();
-    assert_eq!(try_init(&c, MAX_FEE_BPS + 1, 20, 10_000, None), Err(Ok(Error::InvalidFeeBps)), "base fee above MAX_FEE_BPS");
-    assert_eq!(try_init(&c, 100, 101, 10_000, None), Err(Ok(Error::InvalidFeeBps)), "min fee above base fee");
-    assert_eq!(try_init(&c, 100, 20, 0, None), Err(Ok(Error::InvalidLiquidity)), "empty pool");
-    assert_eq!(try_init(&c, 100, 20, -1, None), Err(Ok(Error::InvalidLiquidity)), "negative liquidity");
+    assert_eq!(
+        try_init(&c, MAX_FEE_BPS + 1, 20, 10_000, None),
+        Err(Ok(Error::InvalidFeeBps)),
+        "base fee above MAX_FEE_BPS"
+    );
+    assert_eq!(
+        try_init(&c, 100, 101, 10_000, None),
+        Err(Ok(Error::InvalidFeeBps)),
+        "min fee above base fee"
+    );
+    assert_eq!(
+        try_init(&c, 100, 20, 0, None),
+        Err(Ok(Error::InvalidLiquidity)),
+        "empty pool"
+    );
+    assert_eq!(
+        try_init(&c, 100, 20, -1, None),
+        Err(Ok(Error::InvalidLiquidity)),
+        "negative liquidity"
+    );
     // The boundary itself is accepted.
     assert!(try_init(&c, MAX_FEE_BPS, MAX_FEE_BPS, 10_000, None).is_ok());
 }
@@ -158,26 +197,44 @@ fn init_rejects_a_bad_reflector_leg() {
     // Staleness window narrower than the oracle's own resolution.
     let mut o = oracle(&c);
     o.reflector.max_staleness_secs = (REFLECTOR_RESOLUTION_SECS - 1) as u64;
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(o)), Err(Ok(Error::InvalidReflectorConfig)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(o)),
+        Err(Ok(Error::InvalidReflectorConfig))
+    );
 
     // Tolerance 0 and tolerance above the cap.
     let mut o = oracle(&c);
     o.reflector.tolerance_bps = 0;
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(o)), Err(Ok(Error::InvalidReflectorConfig)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(o)),
+        Err(Ok(Error::InvalidReflectorConfig))
+    );
     let mut o = oracle(&c);
     o.reflector.tolerance_bps = MAX_TOLERANCE_BPS + 1;
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(o)), Err(Ok(Error::InvalidReflectorConfig)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(o)),
+        Err(Ok(Error::InvalidReflectorConfig))
+    );
 
     // Decimals outside [2, 30], both ends.
     let reflector = mock_sep40::MockSep40Client::new(&c.env, &c.reflector_id);
     reflector.set_decimals(&1u32);
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(oracle(&c))), Err(Ok(Error::ReflectorDecimalsOutOfRange)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(oracle(&c))),
+        Err(Ok(Error::ReflectorDecimalsOutOfRange))
+    );
     reflector.set_decimals(&31u32);
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(oracle(&c))), Err(Ok(Error::ReflectorDecimalsOutOfRange)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(oracle(&c))),
+        Err(Ok(Error::ReflectorDecimalsOutOfRange))
+    );
     reflector.set_decimals(&REFLECTOR_DECIMALS);
 
     // No price for the configured asset.
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(oracle(&c))), Err(Ok(Error::ReflectorPriceUnavailable)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(oracle(&c))),
+        Err(Ok(Error::ReflectorPriceUnavailable))
+    );
 }
 
 #[test]
@@ -189,23 +246,41 @@ fn init_rejects_a_bad_redstone_leg() {
 
     let mut bad = oracle(&c);
     bad.redstone.max_staleness_secs = (REFLECTOR_RESOLUTION_SECS - 1) as u64;
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(bad)), Err(Ok(Error::InvalidRedstoneConfig)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(bad)),
+        Err(Ok(Error::InvalidRedstoneConfig))
+    );
 
     let mut bad = oracle(&c);
     bad.redstone.tolerance_bps = 0;
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(bad)), Err(Ok(Error::InvalidRedstoneConfig)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(bad)),
+        Err(Ok(Error::InvalidRedstoneConfig))
+    );
     let mut bad = oracle(&c);
     bad.redstone.tolerance_bps = MAX_TOLERANCE_BPS + 1;
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(bad)), Err(Ok(Error::InvalidRedstoneConfig)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(bad)),
+        Err(Ok(Error::InvalidRedstoneConfig))
+    );
 
     let redstone = mock_sep40::MockSep40Client::new(&c.env, &c.redstone_id);
     redstone.set_decimals(&1u32);
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(oracle(&c))), Err(Ok(Error::RedstoneDecimalsOutOfRange)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(oracle(&c))),
+        Err(Ok(Error::RedstoneDecimalsOutOfRange))
+    );
     redstone.set_decimals(&31u32);
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(oracle(&c))), Err(Ok(Error::RedstoneDecimalsOutOfRange)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(oracle(&c))),
+        Err(Ok(Error::RedstoneDecimalsOutOfRange))
+    );
     redstone.set_decimals(&REFLECTOR_DECIMALS);
 
-    assert_eq!(try_init(&c, 100, 20, 10_000, Some(oracle(&c))), Err(Ok(Error::RedstonePriceUnavailable)));
+    assert_eq!(
+        try_init(&c, 100, 20, 10_000, Some(oracle(&c))),
+        Err(Ok(Error::RedstonePriceUnavailable))
+    );
 
     // With both legs valid and priced, the same config is accepted.
     seed_price(&c, &c.redstone_id, &o.redstone.asset);

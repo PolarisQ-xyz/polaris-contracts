@@ -24,9 +24,20 @@ fn setup(initial_liquidity: i128) -> Harness {
     let token_id = sac.address();
     token::StellarAssetClient::new(&env, &token_id).mint(&admin, &(initial_liquidity * 1000));
     let market_id = env.register(PolarisPerpetual, ());
-    PolarisPerpetualClient::new(&env, &market_id)
-        .initialize(&admin, &token_id, &100u32, &20u32, &treasury, &initial_liquidity, &None);
-    Harness { env, market_id, token_id }
+    PolarisPerpetualClient::new(&env, &market_id).initialize(
+        &admin,
+        &token_id,
+        &100u32,
+        &20u32,
+        &treasury,
+        &initial_liquidity,
+        &None,
+    );
+    Harness {
+        env,
+        market_id,
+        token_id,
+    }
 }
 
 fn fund(h: &Harness, who: &Address, amount: i128) {
@@ -55,9 +66,8 @@ fn buy_slippage_floor_is_inclusive_at_the_exact_amount_out() {
     let probe = setup(POOL);
     let user = Address::generate(&probe.env);
     fund(&probe, &user, 5_000);
-    let amount_out = PolarisPerpetualClient::new(&probe.env, &probe.market_id)
-        .buy(&user, &Prediction::Yes, &1_000, &0)
-        - 1_000;
+    let amount_out =
+        PolarisPerpetualClient::new(&probe.env, &probe.market_id).buy(&user, &Prediction::Yes, &1_000, &0) - 1_000;
     assert!(amount_out > 0);
 
     let h = setup(POOL);
@@ -103,5 +113,8 @@ fn sell_slippage_floor_is_inclusive_at_the_exact_collateral_out() {
         client.try_sell(&user, &Prediction::Yes, &500, &(collateral_out + 1)),
         Err(Ok(Error::SlippageExceeded))
     );
-    assert_eq!(client.try_sell(&user, &Prediction::Yes, &500, &collateral_out), Ok(Ok(collateral_out)));
+    assert_eq!(
+        client.try_sell(&user, &Prediction::Yes, &500, &collateral_out),
+        Ok(Ok(collateral_out))
+    );
 }

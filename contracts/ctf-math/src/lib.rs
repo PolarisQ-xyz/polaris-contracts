@@ -55,9 +55,7 @@ pub fn valid_sep40_decimals(decimals: u32) -> bool {
 /// fallen below `BUMP_THRESHOLD`. Shared by every Polaris contract so the
 /// bump window can't drift between them (see #11, #132).
 pub fn touch(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(BUMP_THRESHOLD, BUMP_TO);
+    env.storage().instance().extend_ttl(BUMP_THRESHOLD, BUMP_TO);
 }
 
 /// amount_out for a constant-product swap of `amount_in` (post-fee) against
@@ -238,7 +236,11 @@ pub fn effective_fee_bps(base_fee_bps: u32, min_fee_bps: u32, initial_liquidity:
     let base = base_fee_bps as i128;
     let min = min_fee_bps as i128;
     let Some(product) = (base - min).checked_mul(initial_liquidity) else {
-        return if total_supply < initial_liquidity { base_fee_bps } else { min_fee_bps };
+        return if total_supply < initial_liquidity {
+            base_fee_bps
+        } else {
+            min_fee_bps
+        };
     };
     // `product / total_supply` can itself be near `i128::MAX` for a tiny supply.
     let scaled = min.saturating_add(product / total_supply);
@@ -286,10 +288,7 @@ pub fn to_cents(price: i64, exponent: i16) -> i128 {
 /// that forgets to bounds-check trips in tests rather than silently
 /// producing a wrong price.
 pub fn reflector_price_to_cents(price: i128, decimals: u32) -> i128 {
-    debug_assert!(
-        valid_sep40_decimals(decimals),
-        "decimals out of SEP-40 range"
-    );
+    debug_assert!(valid_sep40_decimals(decimals), "decimals out of SEP-40 range");
     let divisor = 10i128.pow(decimals - 2);
     let half = divisor / 2;
     if price >= 0 {
@@ -569,7 +568,10 @@ mod test {
         }
         pub fn lastprice(env: Env, _asset: sep40::Asset) -> Option<sep40::PriceData> {
             let price = env.storage().instance().get(&symbol_short!("px"))?;
-            Some(sep40::PriceData { price, timestamp: 1_000 })
+            Some(sep40::PriceData {
+                price,
+                timestamp: 1_000,
+            })
         }
         pub fn decimals(_env: Env) -> u32 {
             2
