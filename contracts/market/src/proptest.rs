@@ -20,12 +20,13 @@ extern crate std;
 use super::test::{assert_solvent, fund, setup, Harness};
 use super::*;
 use proptest::prelude::*;
+use proptest::strategy::ValueTree;
 use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::{token, Address};
 
 /// Seeded so a CI failure is reproducible locally with the same sequence.
-const SEED: [u8; 32] = *b"polaris-market-solvency-proptest!!";
+const SEED: [u8; 32] = *b"polaris-market-solvency-proptest";
 const CASES: u32 = 256;
 const USERS: usize = 4;
 const MAX_OPS: usize = 24;
