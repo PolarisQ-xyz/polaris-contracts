@@ -10,7 +10,7 @@
 //! never be accepted months later, and the current admin can explicitly cancel
 //! one.
 
-use polaris_ctf_math::touch;
+use polaris_ctf_math::{touch, BUMP_THRESHOLD, BUMP_TO};
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol,
 };
@@ -31,10 +31,13 @@ const STORAGE_KEY_DEPOSITS_PAUSED: Symbol = symbol_short!("deppause");
 /// proposal is dead and `accept_admin` rejects it.
 const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
-const EVENT_ADMIN_PROPOSED: Symbol = symbol_short!("admin_prop");
-const EVENT_ADMIN_ACCEPTED: Symbol = symbol_short!("admin_acc");
-const EVENT_ADMIN_PROPOSAL_CANCELLED: Symbol = symbol_short!("admin_canc");
-const EVENT_ADMIN_PROPOSAL_EXPIRED: Symbol = symbol_short!("admin_exp");
+/// How long after `propose_admin` the successor may first accept (24 hours).
+const ADMIN_ROTATION_DELAY_SECS: u64 = 24 * 60 * 60;
+
+const EVENT_INIT: Symbol = symbol_short!("init");
+const EVENT_DEPOSIT: Symbol = symbol_short!("deposit");
+const EVENT_WITHDRAW: Symbol = symbol_short!("withdraw");
+const EVENT_MARKET_REDEEMED: Symbol = symbol_short!("mkt_rdm");
 const EVENT_DEPOSITS_PAUSED: Symbol = symbol_short!("dpaused");
 const EVENT_DEPOSITS_UNPAUSED: Symbol = symbol_short!("dunpaused");
 
@@ -48,6 +51,17 @@ pub enum Error {
     NoPendingAdmin = 4,
     ProposalExpired = 5,
     Paused = 7,
+    InvalidAmount = 8,
+    InsufficientBalance = 9,
+    AdminDelayNotElapsed = 10,
+}
+
+/// `polaris-market`'s callable surface as this vault needs it. Hand-declared
+/// rather than `contractimport!`ed, so this crate builds without a compiled
+/// market wasm.
+#[soroban_sdk::contractclient(name = "MarketContractClient")]
+pub trait MarketContract {
+    fn redeem(env: Env, user: Address) -> Result<i128, u32>;
 }
 
 #[contracttype]
@@ -227,10 +241,13 @@ impl Vault {
             return Err(Error::InsufficientBalance);
         }
         let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
-        token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &to, &amount);
+        token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &market_id, &amount);
         let balance = current - amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
-        env.events().publish((EVENT_WITHDRAW, to), (admin, amount, balance));
+        let key = (STORAGE_KEY_MARKETS, market_id.clone());
+        env.storage().persistent().set(&key, &true);
+        env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_TO);
+        env.events().publish((EVENT_WITHDRAW, market_id), (admin, amount, balance));
         Ok(())
     }
 
@@ -239,6 +256,24 @@ impl Vault {
             .persistent()
             .get(&(STORAGE_KEY_MARKETS, market_id))
             .unwrap_or(false)
+    }
+
+    /// Collects this vault's own payout from a settled or cancelled market it
+    /// was `treasury` for, by calling that market's `redeem` as the vault. The
+    /// payout lands in the vault's token balance but not in `STORAGE_KEY_BALANCE`,
+    /// which tracks only deposits and withdrawals.
+    pub fn redeem_from_market(env: Env, admin: Address, market_id: Address) -> Result<i128, Error> {
+        let stored = load_admin(&env)?;
+        if admin != stored {
+            return Err(Error::Unauthorized);
+        }
+        admin.require_auth();
+        // The generated client returns the payout directly and traps if the
+        // market errors (e.g. `NothingToRedeem` for a vault holding no shares).
+        let payout = MarketContractClient::new(&env, &market_id).redeem(&env.current_contract_address());
+        env.events().publish((EVENT_MARKET_REDEEMED, market_id), payout);
+        touch(&env);
+        Ok(payout)
     }
 
     pub fn propose_admin(env: Env, current_admin: Address, new_admin: Address) -> Result<(), Error> {
