@@ -8,7 +8,9 @@
 #
 # Built on the stellar CLI. For the factory this uploads the factory wasm
 # and the smart-wallet wasm it pins, then deploys the factory with
-# constructor args (admin, wasm_hash, origin) in the same transaction.
+# constructor args (admin, wasm_hash, origin) in the same transaction. The
+# vault is deployed with constructor args (admin, collateral) the same way;
+# set VAULT_COLLATERAL (and optionally VAULT_ADMIN, default: the source).
 # Results are appended to .contracts[] in deployments/<network>.json
 # (schema: scripts/check-deployments.sh); the previous live entry for the same
 # contract is marked with superseded_by.
@@ -126,6 +128,12 @@ echo "rpc ok: endpoint serves '$NETWORK'"
 
 mkdir -p "$DEPLOYMENTS_DIR"
 
+# The vault's constructor pins its collateral token. Check it before uploading.
+if [[ "$CONTRACT" == "vault" && -z "${VAULT_COLLATERAL:-}" ]]; then
+  echo "error: VAULT_COLLATERAL must be set (the vault's constructor pins its collateral token)" >&2
+  exit 1
+fi
+
 # The factory's constructor pins the wasm every wallet it deploys will run,
 # so that hash is the smart-wallet's, not the factory's own. Check its
 # inputs before uploading anything.
@@ -157,14 +165,18 @@ WASM_HASH="$(stellar contract upload \
   --wasm "$WASM")"
 echo "wasm hash: $WASM_HASH"
 
-# Constructor arguments, where the contract takes any. The factory is
-# configured atomically with the deploy. mock-redstone's admin is the only
+# Constructor arguments, where the contract takes any. The factory and vault
+# are configured atomically with the deploy. mock-redstone's admin is the only
 # account that may call its setters: it must be the account polaris-oracle
 # signs `set_price` with.
 CTOR_ARGS=()
 if [[ "$CONTRACT" == "smart-wallet-factory" ]]; then
   echo "admin=$ADMIN, origin=$ORIGIN"
   CTOR_ARGS=(-- --admin "$ADMIN" --wasm_hash "$SMART_WALLET_HASH" --origin "$ORIGIN")
+elif [[ "$CONTRACT" == "vault" ]]; then
+  VAULT_ADMIN_ADDR="${VAULT_ADMIN:-$SOURCE}"
+  echo "admin=$VAULT_ADMIN_ADDR, collateral=$VAULT_COLLATERAL"
+  CTOR_ARGS=(-- --admin "$VAULT_ADMIN_ADDR" --collateral "$VAULT_COLLATERAL")
 elif [[ "$CONTRACT" == "mock-redstone" ]]; then
   CTOR_ARGS=(-- --admin "${MOCK_REDSTONE_ADMIN:-$SOURCE}")
 fi
@@ -181,7 +193,7 @@ echo "contract id: $CONTRACT_ID"
 
 # Remaining setup for contracts that still use a separate initialize.
 case "$CONTRACT" in
-  market|perpetual|vault)
+  market|perpetual)
     echo "note: $CONTRACT deployed; run its initialize via polaris-oracle or manually"
     ;;
   mock-redstone|mock-lazer)
