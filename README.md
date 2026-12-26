@@ -439,7 +439,7 @@ protocol math. Topics are unchanged throughout. Data is a positional tuple
 | both | `redeem, user` | `(payout, yes_burned, no_burned, total_supply)` |
 | both | `fee_set` | `(old_base_bps, old_min_bps, new_base_bps, new_min_bps)` |
 | both | `paused` / `unpaused` | `()` |
-| vault | `init` | `(admin, token)` (new; `initialize` used to emit nothing) |
+| vault | `init` | `(admin, token)` (emitted by `__constructor` at deploy) |
 | vault | `deposit, from` | `(amount, total_deposited, balance)` (new; `deposit` used to emit nothing) |
 | vault | `dpaused` / `dunpaused` | `()` |
 | vault | `withdraw, to` | `(admin, amount, balance)` (new; `withdraw` used to emit nothing) |
