@@ -110,16 +110,14 @@ fn load_token(env: &Env) -> Result<Address, Error> {
 
 #[contractimpl]
 impl Vault {
-    pub fn initialize(env: Env, admin: Address, token: Address) -> Result<(), Error> {
-        if env.storage().instance().has(&STORAGE_KEY_ADMIN) {
-            return Err(Error::AlreadyInitialized);
-        }
+    /// The only setup path. Runs atomically with the deploy, once, so no
+    /// unconfigured instance exists for anyone else to claim.
+    pub fn __constructor(env: Env, admin: Address, token: Address) {
         env.storage().instance().set(&STORAGE_KEY_ADMIN, &admin);
         env.storage().instance().set(&STORAGE_KEY_TOKEN, &token);
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &0i128);
         env.storage().instance().set(&STORAGE_KEY_TOTAL_DEPOSITED, &0i128);
-        env.events().publish((EVENT_INIT,), (admin, token));
-        Ok(())
+        env.events().publish((symbol_short!("init"),), (admin, token));
     }
 
     pub fn get_admin(env: Env) -> Result<Address, Error> {
