@@ -3,8 +3,8 @@ extern crate std;
 
 use super::*;
 use polaris_test_utils::{build_payload, build_payload_with_feed_ts, mock_sep40, register_lazer, register_sep40};
-use soroban_sdk::testutils::{Address as _, Ledger};
-use soroban_sdk::{symbol_short, token, Address, Env, Symbol};
+use soroban_sdk::testutils::{Address as _, AuthorizedFunction, AuthorizedInvocation, Events as _, Ledger};
+use soroban_sdk::{symbol_short, token, Address, Env, IntoVal, Symbol, TryFromVal, Val};
 
 const FEED_ID: u32 = 100; // XLM/USD, testnet placeholder
 const DAY: u64 = 86_400;
@@ -944,6 +944,14 @@ fn a_decrease_only_change_never_charges_more_at_any_total_supply() {
     }
 }
 
+/// The function name of a recorded top-level auth node.
+fn auth_fn_name(inv: &AuthorizedInvocation) -> Symbol {
+    match &inv.function {
+        AuthorizedFunction::Contract((_, name, _)) => name.clone(),
+        other => panic!("expected a contract auth, got {other:?}"),
+    }
+}
+
 /// Issue #107: `mock_all_auths()` auto-approves every address, so a
 /// `require_auth()` on the *wrong* address (e.g. `treasury` instead of
 /// `user`) would still pass every other test in this file. These assert the
@@ -961,7 +969,7 @@ fn split_requires_exactly_the_users_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, user);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("split"));
+    assert_eq!(auth_fn_name(&auths[0].1), symbol_short!("split"));
 }
 
 #[test]
@@ -976,7 +984,7 @@ fn merge_requires_exactly_the_users_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, user);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("merge"));
+    assert_eq!(auth_fn_name(&auths[0].1), symbol_short!("merge"));
 }
 
 #[test]
@@ -990,7 +998,7 @@ fn buy_requires_exactly_the_users_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, user);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("buy"));
+    assert_eq!(auth_fn_name(&auths[0].1), symbol_short!("buy"));
 }
 
 #[test]
@@ -1005,7 +1013,7 @@ fn sell_requires_exactly_the_users_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, user);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("sell"));
+    assert_eq!(auth_fn_name(&auths[0].1), symbol_short!("sell"));
 }
 
 #[test]
@@ -1021,7 +1029,7 @@ fn transfer_requires_exactly_the_senders_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, from);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("transfer"));
+    assert_eq!(auth_fn_name(&auths[0].1), symbol_short!("transfer"));
 }
 
 #[test]
@@ -1038,7 +1046,7 @@ fn redeem_requires_exactly_the_users_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, user);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("redeem"));
+    assert_eq!(auth_fn_name(&auths[0].1), symbol_short!("redeem"));
 }
 
 #[test]
@@ -1051,7 +1059,7 @@ fn unpause_requires_exactly_the_admins_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, h.admin);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("unpause"));
+    assert_eq!(auth_fn_name(&auths[0].1), symbol_short!("unpause"));
 }
 
 #[test]
@@ -1537,22 +1545,23 @@ where
     T: IntoVal<Env, soroban_sdk::Vec<soroban_sdk::Val>>,
     D: IntoVal<Env, soroban_sdk::Val>,
 {
-    use soroban_sdk::testutils::Events as _;
-    use soroban_sdk::TryFromVal;
+    use soroban_sdk::xdr::{ContractEventBody, ScVal, ScVec};
     let all = h.env.events().all();
-    let (_, last_topics, last_data) = all.last().expect("no events emitted");
-    let want_topics = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &topics.into_val(&h.env)).unwrap();
-    let want_data = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &data.into_val(&h.env)).unwrap();
-    assert_eq!(
-        soroban_sdk::xdr::ScVal::try_from_val(&h.env, &last_topics).unwrap(),
-        want_topics,
-        "event topics mismatch"
-    );
-    assert_eq!(
-        soroban_sdk::xdr::ScVal::try_from_val(&h.env, &last_data).unwrap(),
-        want_data,
-        "event data mismatch"
-    );
+    let last = all.events().last().expect("no events emitted");
+    let ContractEventBody::V0(body) = &last.body;
+    let want_topics = ScVal::try_from_val(&h.env, &topics.into_val(&h.env)).unwrap();
+    let want_data = ScVal::try_from_val(&h.env, &data.into_val(&h.env)).unwrap();
+    assert_eq!(ScVal::Vec(Some(ScVec(body.topics.clone()))), want_topics, "event topics mismatch");
+    assert_eq!(body.data, want_data, "event data mismatch");
+}
+
+/// The data `Val` of the most recent event, for decoding it into a typed tuple.
+fn last_event_data(env: &Env) -> Val {
+    use soroban_sdk::xdr::ContractEventBody;
+    let all = env.events().all();
+    let last = all.events().last().expect("no events emitted");
+    let ContractEventBody::V0(body) = &last.body;
+    Val::try_from_val(env, &body.data).unwrap()
 }
 
 #[test]
@@ -1937,8 +1946,7 @@ fn settle_event_records_settlement_source() {
     let pre = client.get_market(); // pools are zeroed by settlement, so capture the sweep first
     client.settle(&bytes);
 
-    let events = h.env.events().all();
-    let (_, _, data) = events.last().unwrap();
+    let data = last_event_data(&h.env);
     let (status, cents, source, price_ts, treasury, swept_yes, swept_no) =
         <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(&h.env, &data).unwrap();
     assert_eq!(status, MarketStatus::ResolvedYes);
@@ -1957,8 +1965,7 @@ fn settle_event_records_settlement_source() {
     let pre2 = client2.get_market();
     client2.settle_via_reflector();
 
-    let events2 = h2.env.events().all();
-    let (_, _, data2) = events2.last().unwrap();
+    let data2 = last_event_data(&h2.env);
     let (status2, cents2, source2, price_ts2, treasury2, swept_yes2, swept_no2) =
         <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(&h2.env, &data2).unwrap();
     assert_eq!(status2, MarketStatus::ResolvedYes);
