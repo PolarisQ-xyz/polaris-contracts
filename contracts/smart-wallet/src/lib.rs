@@ -1,4 +1,4 @@
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 //! Polaris smart wallet — a Soroban custom account contract authorized by a
 //! WebAuthn passkey (secp256r1) instead of a classic Ed25519 keypair.
@@ -188,6 +188,34 @@ pub enum Error {
     TypeMismatch = 6,
     InvalidPublicKey = 7,
     CrossOriginNotAllowed = 8,
+    NoGuardians = 9,
+    InvalidGuardianConfig = 10,
+    NotAGuardian = 11,
+    DuplicateApprover = 12,
+    InsufficientApprovals = 13,
+    NoPendingRecovery = 14,
+    RecoveryNotReady = 15,
+    /// `authenticator_data[0..32]` (the rpIdHash) differs from the
+    /// `sha256(rpId)` pinned at `init` (WebAuthn §7.2 step 13).
+    RpIdMismatch = 16,
+    /// Flags byte lacks UP or UV (WebAuthn §7.2 steps 14–15).
+    UserNotVerified = 17,
+    /// `authenticator_data` is shorter than the 37-byte fixed prefix.
+    AuthenticatorDataTooShort = 18,
+}
+
+/// rpIdHash (32) ‖ flags (1) ‖ signCount (4).
+const AUTH_DATA_FIXED_LEN: usize = 37;
+const FLAG_UP: u8 = 0x01;
+const FLAG_UV: u8 = 0x04;
+
+/// Copies the first `out.len()` bytes of `bytes` into `out`; `None` if
+/// `bytes` is shorter than that.
+fn read_prefix(bytes: &Bytes, out: &mut [u8]) -> Option<()> {
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = bytes.get(i as u32)?;
+    }
+    Some(())
 }
 
 #[contract]
