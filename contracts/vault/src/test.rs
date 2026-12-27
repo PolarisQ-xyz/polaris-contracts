@@ -203,31 +203,25 @@ fn seed_market_records_the_market_and_moves_capital() {
 }
 
 #[test]
-fn deposit_before_initialize_rejected() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let admin = Address::generate(&env);
-    let sac = env.register_stellar_asset_contract_v2(admin.clone());
-    let token_id = sac.address();
-    token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000);
+fn constructed_vault_is_immediately_usable() {
+    let h = setup();
+    token::StellarAssetClient::new(&h.env, &h.token_id).mint(&h.admin, &1_000);
 
-    // A vault can no longer be registered unconfigured: the constructor
-    // (#95) runs atomically with the deploy, so there is no window in which
-    // `deposit` could observe missing admin/collateral state.
-    let vault_id = env.register(Vault, (&admin, &token_id));
-    let client = VaultClient::new(&env, &vault_id);
-    let result = client.try_deposit(&admin, &100);
-    assert!(result.is_ok(), "a constructed vault must be immediately usable");
+    // The constructor runs atomically with the deploy, so there is no window
+    // in which `deposit` could observe missing admin/collateral state.
+    let client = VaultClient::new(&h.env, &h.vault_id);
+    client.deposit(&h.admin, &100);
+    assert_eq!(client.get_balance(), 100);
+    assert_eq!(client.get_admin(), h.admin);
 }
 
 #[test]
-fn initialize_emits_init_event() {
+fn constructor_emits_init_event() {
     let env = Env::default();
     env.mock_all_auths();
     let admin = Address::generate(&env);
     let collateral = Address::generate(&env);
-    let vault_id = env.register(Vault, ());
-    VaultClient::new(&env, &vault_id).initialize(&admin, &collateral);
+    let vault_id = env.register(Vault, (&admin, &collateral));
 
     let (contract, topics, data) = env.events().all().last().unwrap();
     assert_eq!(contract, vault_id);
@@ -237,15 +231,14 @@ fn initialize_emits_init_event() {
     assert_eq!(got_token, collateral);
 }
 
-/// Standalone vault initialised through `initialize`, for the event tests.
+/// Standalone vault built through the constructor, for the event tests.
 fn initialized_vault() -> (Env, Address, Address, Address) {
     let env = Env::default();
     env.mock_all_auths();
     let admin = Address::generate(&env);
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token_id = sac.address();
-    let vault_id = env.register(Vault, ());
-    VaultClient::new(&env, &vault_id).initialize(&admin, &token_id);
+    let vault_id = env.register(Vault, (&admin, &token_id));
     (env, vault_id, admin, token_id)
 }
 
@@ -294,16 +287,6 @@ fn withdraw_emits_withdraw_event() {
     // Post-call values: admin, amount and balance after this withdrawal.
     let got: (Address, i128, i128) = data.try_into_val(&env).unwrap();
     assert_eq!(got, (admin, 600, 400));
-}
-
-#[test]
-fn double_initialize_rejected() {
-    let h = setup();
-    let client = VaultClient::new(&h.env, &h.vault_id);
-    // No `initialize` entrypoint exists any more (#95) — the constructor is
-    // the only setup path, and it runs exactly once, at deploy time.
-    let result = client.try_initialize(&h.admin, &h.token_id);
-    assert!(result.is_err(), "initialize must no longer be callable");
 }
 
 // ---------- TTL policy (#148) ----------
