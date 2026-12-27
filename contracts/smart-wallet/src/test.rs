@@ -3,6 +3,9 @@
 use super::*;
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature as P256Signature, SigningKey};
 use soroban_sdk::{vec, BytesN, Env, IntoVal};
+// Shadows the glob-imported `soroban_sdk::Vec` (via `use super::*`) with
+// plain `std::Vec` for the byte buffers built below, which need no `Env`.
+use std::vec::Vec;
 
 const ORIGIN: &[u8] = b"https://polaris-frontend-iota.vercel.app";
 
@@ -585,24 +588,29 @@ fn init_rejects_non_uncompressed_public_key_prefix() {
 #[test]
 fn init_event_carries_origin_and_public_key() {
     use soroban_sdk::testutils::Events as _;
-    use soroban_sdk::{Symbol, TryIntoVal};
+    use soroban_sdk::Symbol;
 
     let env = Env::default();
     let contract_id = env.register(SmartWallet, ());
     let client = SmartWalletClient::new(&env, &contract_id);
 
     let (pk, _payload, _signature) = known_good_vector(&env);
-    client.init(&pk, &origin(&env));
+    let origin = origin(&env);
+    client.init(&pk, &origin, &rp_id_hash(&env));
 
-    let events = env.events().all();
-    let (contract, topics, data) = events.last().expect("init must emit an event");
-    assert_eq!(contract, contract_id);
-    assert_eq!(topics.len(), 1);
-    let topic0: Symbol = topics.get(0).unwrap().try_into_val(&env).unwrap();
-    assert_eq!(topic0, symbol_short!("init"));
-    let (emitted_origin, emitted_pk): (Bytes, BytesN<65>) = data.try_into_val(&env).unwrap();
-    assert_eq!(emitted_origin, origin(&env));
-    assert_eq!(emitted_pk, pk);
+    // `Init` carries only `origin` (#343); the public key is read back
+    // separately via `get_public_key` in other tests.
+    assert_eq!(
+        env.events().all(),
+        vec![
+            &env,
+            (
+                contract_id,
+                vec![&env, Symbol::new(&env, "init").into_val(&env)],
+                origin.into_val(&env),
+            ),
+        ]
+    );
 }
 
 #[test]
