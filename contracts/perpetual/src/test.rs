@@ -62,7 +62,12 @@ pub(super) struct Harness {
     pub(super) treasury: Address,
 }
 
-fn default_price_oracle(env: &Env, lazer_id: &Address, reflector_id: &Address, redstone_id: &Address) -> PriceOracleConfig {
+fn default_price_oracle(
+    env: &Env,
+    lazer_id: &Address,
+    reflector_id: &Address,
+    redstone_id: &Address,
+) -> PriceOracleConfig {
     PriceOracleConfig {
         lazer_contract: lazer_id.clone(),
         feed_id: FEED_ID,
@@ -91,7 +96,12 @@ fn setup(initial_liquidity: i128, with_oracle: bool) -> Harness {
 
 /// `setup` with an explicit fee curve — for the degenerate configs
 /// (`min == base`, and `base == 0`) that `initialize` also accepts.
-pub(super) fn setup_with_fees(initial_liquidity: i128, with_oracle: bool, base_fee_bps: u32, min_fee_bps: u32) -> Harness {
+pub(super) fn setup_with_fees(
+    initial_liquidity: i128,
+    with_oracle: bool,
+    base_fee_bps: u32,
+    min_fee_bps: u32,
+) -> Harness {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_timestamp(1_000_000);
@@ -127,9 +137,26 @@ pub(super) fn setup_with_fees(initial_liquidity: i128, with_oracle: bool, base_f
     }
 
     let client = PolarisPerpetualClient::new(&env, &market_id);
-    client.initialize(&admin, &token_id, &base_fee_bps, &min_fee_bps, &treasury, &initial_liquidity, &price_oracle);
+    client.initialize(
+        &admin,
+        &token_id,
+        &base_fee_bps,
+        &min_fee_bps,
+        &treasury,
+        &initial_liquidity,
+        &price_oracle,
+    );
 
-    Harness { env, market_id, lazer_id, reflector_id, redstone_id, token_id, admin, treasury }
+    Harness {
+        env,
+        market_id,
+        lazer_id,
+        reflector_id,
+        redstone_id,
+        token_id,
+        admin,
+        treasury,
+    }
 }
 
 fn fund(h: &Harness, who: &Address, amount: i128) {
@@ -139,14 +166,18 @@ fn fund(h: &Harness, who: &Address, amount: i128) {
 fn set_reflector_price_cents(h: &Harness, cents: i128) {
     let client = mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id);
     let price = cents * 10i128.pow(REFLECTOR_DECIMALS - 2);
-    let asset = default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id).reflector.asset;
+    let asset = default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id)
+        .reflector
+        .asset;
     client.set_price(&asset, &price, &h.env.ledger().timestamp());
 }
 
 fn set_redstone_price_cents(h: &Harness, cents: i128) {
     let client = mock_sep40::MockSep40Client::new(&h.env, &h.redstone_id);
     let price = cents * 10i128.pow(REFLECTOR_DECIMALS - 2);
-    let asset = default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id).redstone.asset;
+    let asset = default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id)
+        .redstone
+        .asset;
     client.set_price(&asset, &price, &h.env.ledger().timestamp());
 }
 
@@ -154,7 +185,10 @@ fn assert_solvent(h: &Harness) {
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
     let m = client.get_market();
     let bal = token::Client::new(&h.env, &h.token_id).balance(&h.market_id);
-    assert_eq!(bal, m.total_supply as i128, "collateral balance must always equal total_supply");
+    assert_eq!(
+        bal, m.total_supply as i128,
+        "collateral balance must always equal total_supply"
+    );
 }
 
 // ---------- initialize ----------
@@ -200,7 +234,15 @@ fn init_rejects_an_oversize_staleness_window_on_either_leg() {
     let market_id = env.register(PolarisPerpetual, ());
     let client = PolarisPerpetualClient::new(&env, &market_id);
     assert_eq!(
-        client.try_initialize(&admin, &token_id, &100u32, &20u32, &treasury, &10_000i128, &Some(wide_reflector)),
+        client.try_initialize(
+            &admin,
+            &token_id,
+            &100u32,
+            &20u32,
+            &treasury,
+            &10_000i128,
+            &Some(wide_reflector)
+        ),
         Err(Ok(Error::InvalidReflectorConfig)),
         "a Reflector staleness window above MAX_STALENESS_SECS must be rejected"
     );
@@ -210,7 +252,15 @@ fn init_rejects_an_oversize_staleness_window_on_either_leg() {
     let market_id = env.register(PolarisPerpetual, ());
     let client = PolarisPerpetualClient::new(&env, &market_id);
     assert_eq!(
-        client.try_initialize(&admin, &token_id, &100u32, &20u32, &treasury, &10_000i128, &Some(wide_redstone)),
+        client.try_initialize(
+            &admin,
+            &token_id,
+            &100u32,
+            &20u32,
+            &treasury,
+            &10_000i128,
+            &Some(wide_redstone)
+        ),
         Err(Ok(Error::InvalidRedstoneConfig)),
         "same oversize cap applies to the RedStone leg"
     );
@@ -221,8 +271,18 @@ fn double_initialize_rejected() {
     let h = setup(10_000, true);
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
     let res = client.try_initialize(
-        &h.admin, &h.token_id, &100u32, &20u32, &h.treasury, &10_000i128,
-        &Some(default_price_oracle(&h.env, &h.lazer_id, &h.reflector_id, &h.redstone_id)),
+        &h.admin,
+        &h.token_id,
+        &100u32,
+        &20u32,
+        &h.treasury,
+        &10_000i128,
+        &Some(default_price_oracle(
+            &h.env,
+            &h.lazer_id,
+            &h.reflector_id,
+            &h.redstone_id,
+        )),
     );
     assert_eq!(res, Err(Ok(Error::AlreadyInitialized)));
 }
@@ -251,7 +311,15 @@ fn init_returns_the_first_failing_oracle_check_in_documented_order() {
     reflector_client.set_decimals(&31u32);
     let client = PolarisPerpetualClient::new(&env, &env.register(PolarisPerpetual, ()));
     assert_eq!(
-        client.try_initialize(&admin, &token_id, &100u32, &20u32, &treasury, &10_000i128, &Some(oracle.clone())),
+        client.try_initialize(
+            &admin,
+            &token_id,
+            &100u32,
+            &20u32,
+            &treasury,
+            &10_000i128,
+            &Some(oracle.clone())
+        ),
         Err(Ok(Error::ReflectorDecimalsOutOfRange)),
         "Reflector decimals are checked before its price"
     );
@@ -263,7 +331,15 @@ fn init_returns_the_first_failing_oracle_check_in_documented_order() {
     mock_sep40::MockSep40Client::new(&env, &redstone_id).set_decimals(&31u32);
     let client = PolarisPerpetualClient::new(&env, &env.register(PolarisPerpetual, ()));
     assert_eq!(
-        client.try_initialize(&admin, &token_id, &100u32, &20u32, &treasury, &10_000i128, &Some(oracle)),
+        client.try_initialize(
+            &admin,
+            &token_id,
+            &100u32,
+            &20u32,
+            &treasury,
+            &10_000i128,
+            &Some(oracle)
+        ),
         Err(Ok(Error::RedstoneDecimalsOutOfRange)),
         "RedStone decimals are checked before its price, matching the Reflector leg"
     );
@@ -372,7 +448,10 @@ fn buy_then_sell_returns_close_to_original_minus_fees() {
     // Round trip should return close to the original, minus fees and
     // any small rounding — never more than the starting balance.
     assert!(end <= start, "round trip must not create collateral");
-    assert!(end >= start - 10, "round trip should return close to original minus fees");
+    assert!(
+        end >= start - 10,
+        "round trip should return close to original minus fees"
+    );
     assert_solvent(&h);
 }
 
@@ -556,7 +635,10 @@ fn propose_admin_rejects_a_non_admin_caller() {
     let stranger = Address::generate(&h.env);
     let new_admin = Address::generate(&h.env);
 
-    assert_eq!(client.try_propose_admin(&stranger, &new_admin), Err(Ok(Error::Unauthorized)));
+    assert_eq!(
+        client.try_propose_admin(&stranger, &new_admin),
+        Err(Ok(Error::Unauthorized))
+    );
     assert_eq!(client.get_pending_admin(), None);
 }
 
@@ -589,8 +671,14 @@ fn set_fee_curve_rejects_any_increase_and_leaves_the_curve_untouched() {
     let h = setup(10_000, true);
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
 
-    assert_eq!(client.try_set_fee_curve(&101, &20), Err(Ok(Error::FeeIncreaseNotAllowed)));
-    assert_eq!(client.try_set_fee_curve(&100, &21), Err(Ok(Error::FeeIncreaseNotAllowed)));
+    assert_eq!(
+        client.try_set_fee_curve(&101, &20),
+        Err(Ok(Error::FeeIncreaseNotAllowed))
+    );
+    assert_eq!(
+        client.try_set_fee_curve(&100, &21),
+        Err(Ok(Error::FeeIncreaseNotAllowed))
+    );
     let m = client.get_market();
     assert_eq!((m.base_fee_bps, m.min_fee_bps), (100, 20));
 }
@@ -663,7 +751,10 @@ const CHECKPOINT_PRICE: i64 = 1_000_000;
 const CHECKPOINT_EXPONENT: i16 = -5;
 
 fn checkpoint_payload(h: &Harness, feed_ts_secs: u64) -> Bytes {
-    Bytes::from_slice(&h.env, &build_payload(FEED_ID, CHECKPOINT_PRICE, CHECKPOINT_EXPONENT, feed_ts_secs * 1_000_000))
+    Bytes::from_slice(
+        &h.env,
+        &build_payload(FEED_ID, CHECKPOINT_PRICE, CHECKPOINT_EXPONENT, feed_ts_secs * 1_000_000),
+    )
 }
 
 #[test]
@@ -676,9 +767,15 @@ fn replayed_checkpoint_returns_stale_checkpoint() {
     client.record_price_checkpoint(&payload);
     assert_eq!(client.get_market().last_price_at, now);
 
-    assert_eq!(client.try_record_price_checkpoint(&payload), Err(Ok(Error::StaleCheckpoint)));
+    assert_eq!(
+        client.try_record_price_checkpoint(&payload),
+        Err(Ok(Error::StaleCheckpoint))
+    );
     let older = checkpoint_payload(&h, now - 1);
-    assert_eq!(client.try_record_price_checkpoint(&older), Err(Ok(Error::StaleCheckpoint)));
+    assert_eq!(
+        client.try_record_price_checkpoint(&older),
+        Err(Ok(Error::StaleCheckpoint))
+    );
 }
 
 #[test]
@@ -694,7 +791,10 @@ fn replayed_checkpoint_is_rejected_before_the_corroboration_reads() {
     // `StaleCheckpoint` instead.
     set_reflector_price_cents(&h, 5_000);
     set_redstone_price_cents(&h, 5_000);
-    assert_eq!(client.try_record_price_checkpoint(&payload), Err(Ok(Error::StaleCheckpoint)));
+    assert_eq!(
+        client.try_record_price_checkpoint(&payload),
+        Err(Ok(Error::StaleCheckpoint))
+    );
 }
 
 #[test]
@@ -704,7 +804,10 @@ fn lazer_print_future_bound_matches_sep40_skew() {
     let now = h.env.ledger().timestamp();
 
     let too_far = checkpoint_payload(&h, now + MAX_FUTURE_SKEW_SECS + 1);
-    assert_eq!(client.try_record_price_checkpoint(&too_far), Err(Ok(Error::FuturePrice)));
+    assert_eq!(
+        client.try_record_price_checkpoint(&too_far),
+        Err(Ok(Error::FuturePrice))
+    );
 
     let at_bound = checkpoint_payload(&h, now + MAX_FUTURE_SKEW_SECS);
     client.record_price_checkpoint(&at_bound);
@@ -723,7 +826,11 @@ fn init_event_oracle_fields(h: &Harness) -> (Option<u32>, Option<Address>) {
         .all()
         .iter()
         .find(|(contract, topics, _)| {
-            *contract == h.market_id && topics.first().map(|t| t.shallow_eq(&init.into_val(&h.env))).unwrap_or(false)
+            *contract == h.market_id
+                && topics
+                    .first()
+                    .map(|t| t.shallow_eq(&init.into_val(&h.env)))
+                    .unwrap_or(false)
         })
         .expect("init event");
     let fields: (i128, u32, u32, Address, Address, Address, Option<u32>, Option<Address>) =
@@ -762,7 +869,10 @@ fn get_pool_growth_matches_shared_math_and_identity() {
 
     let m = client.get_market();
     let g = client.get_pool_growth();
-    assert_eq!(g, polaris_ctf_math::pool_growth(m.pool_yes, m.pool_no, m.initial_liquidity));
+    assert_eq!(
+        g,
+        polaris_ctf_math::pool_growth(m.pool_yes, m.pool_no, m.initial_liquidity)
+    );
     assert_eq!(g.pool_value, g.initial_liquidity + g.fee_growth + g.price_effect);
     assert!(g.fee_growth > 0);
     assert!(g.price_effect <= 0);

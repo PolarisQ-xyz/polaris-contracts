@@ -46,12 +46,7 @@ pub fn register_sep40(env: &Env) -> Address {
 /// timestamp(8, LE µs) + channel(1) + num_feeds(1) + [feed_id(4) +
 /// num_props(1) + properties...]. We only encode price(0), exponent(4), and
 /// feed_update_timestamp(12) — the three properties `settle` reads.
-pub fn build_payload(
-    feed_id: u32,
-    price: i64,
-    exponent: i16,
-    feed_ts_micros: u64,
-) -> std::vec::Vec<u8> {
+pub fn build_payload(feed_id: u32, price: i64, exponent: i16, feed_ts_micros: u64) -> std::vec::Vec<u8> {
     build_payload_with_feed_ts(feed_id, price, exponent, feed_ts_micros, Some(feed_ts_micros))
 }
 
@@ -136,7 +131,10 @@ mod test {
         assert_eq!(env.ledger().network_id().to_array(), TESTNET_NETWORK_ID);
 
         let data = Bytes::from_slice(&env, &build_payload(100, 5, -8, 7));
-        assert_eq!(mock_lazer::MockLazerClient::new(&env, &lazer).verify_update(&data), data);
+        assert_eq!(
+            mock_lazer::MockLazerClient::new(&env, &lazer).verify_update(&data),
+            data
+        );
         let client = mock_sep40::MockSep40Client::new(&env, &sep40);
         assert_eq!(client.decimals(), SEP40_DECIMALS);
         assert_eq!(client.resolution(), 300);

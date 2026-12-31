@@ -137,7 +137,9 @@ impl MockRedstone {
 
     pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
         require_testnet(&env);
-        Self::prices(&env).get(asset).map(|(price, timestamp)| PriceData { price, timestamp })
+        Self::prices(&env)
+            .get(asset)
+            .map(|(price, timestamp)| PriceData { price, timestamp })
     }
 
     pub fn decimals(env: Env) -> u32 {
@@ -147,7 +149,10 @@ impl MockRedstone {
 
     pub fn resolution(env: Env) -> u32 {
         require_testnet(&env);
-        env.storage().instance().get(&RESOLUTION_KEY).unwrap_or(DEFAULT_RESOLUTION_SECS)
+        env.storage()
+            .instance()
+            .get(&RESOLUTION_KEY)
+            .unwrap_or(DEFAULT_RESOLUTION_SECS)
     }
 
     fn prices(env: &Env) -> Map<Asset, (i128, u64)> {
@@ -191,10 +196,16 @@ mod test {
             let client = MockRedstoneClient::new(&env, &id);
             let asset = Asset::Other(Symbol::new(&env, "XLM"));
 
-            assert!(client.try_set_price(&asset, &1, &1).is_err(), "set_price on {passphrase}");
+            assert!(
+                client.try_set_price(&asset, &1, &1).is_err(),
+                "set_price on {passphrase}"
+            );
             assert!(client.try_set_none().is_err(), "set_none on {passphrase}");
             assert!(client.try_set_decimals(&14).is_err(), "set_decimals on {passphrase}");
-            assert!(client.try_set_resolution(&600).is_err(), "set_resolution on {passphrase}");
+            assert!(
+                client.try_set_resolution(&600).is_err(),
+                "set_resolution on {passphrase}"
+            );
             assert!(client.try_lastprice(&asset).is_err(), "lastprice on {passphrase}");
             assert!(client.try_decimals().is_err(), "decimals on {passphrase}");
             assert!(client.try_resolution().is_err(), "resolution on {passphrase}");

@@ -278,18 +278,12 @@ impl SmartWalletFactory {
             .get(&STORAGE_KEY_ORIGIN)
             .ok_or(Error::NotInitialized)?;
         let salt = env.crypto().sha256(&public_key.clone().into());
-        let address = env
-            .deployer()
-            .with_current_contract(salt.clone())
-            .deployed_address();
+        let address = env.deployer().with_current_contract(salt.clone()).deployed_address();
         if wallet_public_key(&env, &address) == Some(public_key.clone()) {
             touch(&env);
             return Ok(address);
         }
-        let address = env
-            .deployer()
-            .with_current_contract(salt)
-            .deploy_v2(wasm_hash, ());
+        let address = env.deployer().with_current_contract(salt).deploy_v2(wasm_hash, ());
         let _: () = env.invoke_contract(
             &address,
             &symbol_short!("init"),
@@ -303,7 +297,11 @@ impl SmartWalletFactory {
         touch(&env);
         // On-chain index of deployed wallets: topic (deploy, wallet address),
         // data = the passkey public key the wallet is bound to.
-        events::Deploy { wallet: address.clone(), public_key }.publish(&env);
+        events::Deploy {
+            wallet: address.clone(),
+            public_key,
+        }
+        .publish(&env);
         Ok(address)
     }
 

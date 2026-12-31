@@ -12,7 +12,7 @@
 
 use polaris_ctf_math::touch;
 use soroban_sdk::{
-    contract, contractevent, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol,
+    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol,
 };
 
 const STORAGE_KEY_ADMIN: Symbol = symbol_short!("admin");
@@ -94,12 +94,18 @@ pub struct Vault;
 /// (never set, or archived/removed). Entrypoints use this instead of
 /// `unwrap()` so clients get a typed error rather than a trap.
 fn load_admin(env: &Env) -> Result<Address, Error> {
-    env.storage().instance().get(&STORAGE_KEY_ADMIN).ok_or(Error::NotInitialized)
+    env.storage()
+        .instance()
+        .get(&STORAGE_KEY_ADMIN)
+        .ok_or(Error::NotInitialized)
 }
 
 /// Reads the stored collateral token, or `NotInitialized` if missing.
 fn load_token(env: &Env) -> Result<Address, Error> {
-    env.storage().instance().get(&STORAGE_KEY_TOKEN).ok_or(Error::NotInitialized)
+    env.storage()
+        .instance()
+        .get(&STORAGE_KEY_TOKEN)
+        .ok_or(Error::NotInitialized)
 }
 
 #[contractimpl]
@@ -129,7 +135,10 @@ impl Vault {
     }
 
     fn deposits_paused(env: &Env) -> bool {
-        env.storage().instance().get(&STORAGE_KEY_DEPOSITS_PAUSED).unwrap_or(false)
+        env.storage()
+            .instance()
+            .get(&STORAGE_KEY_DEPOSITS_PAUSED)
+            .unwrap_or(false)
     }
 
     pub fn get_pending_admin(env: Env) -> Option<Address> {
@@ -243,9 +252,19 @@ impl Vault {
         let expires_at = now + ADMIN_PROPOSAL_TTL_SECS;
         env.storage().instance().set(
             &STORAGE_KEY_PENDING_ADMIN,
-            &PendingAdmin { proposed: new_admin.clone(), ready_at, expires_at },
+            &PendingAdmin {
+                proposed: new_admin.clone(),
+                ready_at,
+                expires_at,
+            },
         );
-        AdminProposed { current_admin, new_admin, ready_at, expires_at }.publish(&env);
+        AdminProposed {
+            current_admin,
+            new_admin,
+            ready_at,
+            expires_at,
+        }
+        .publish(&env);
         touch(&env);
         Ok(())
     }
@@ -262,7 +281,11 @@ impl Vault {
             .get(&STORAGE_KEY_PENDING_ADMIN)
             .ok_or(Error::NoPendingAdmin)?;
         env.storage().instance().remove(&STORAGE_KEY_PENDING_ADMIN);
-        AdminProposalCancelled { current_admin, proposed: pending.proposed }.publish(&env);
+        AdminProposalCancelled {
+            current_admin,
+            proposed: pending.proposed,
+        }
+        .publish(&env);
         touch(&env);
         Ok(())
     }

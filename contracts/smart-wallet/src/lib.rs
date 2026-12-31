@@ -140,8 +140,9 @@
 
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
-    contract, contracterror, contractimpl, crypto::Hash, symbol_short, Address, Bytes, BytesN,
-    Env, Symbol, Vec,
+    contract, contracterror, contractimpl,
+    crypto::Hash,
+    symbol_short, Address, Bytes, BytesN, Env, Symbol, Vec,
 };
 
 mod base64_url;
@@ -219,12 +220,7 @@ impl SmartWallet {
     /// passes this check but is not on the curve simply can never produce a
     /// valid signature, so it can only brick its own wallet — never
     /// authorize anything.
-    pub fn init(
-        env: Env,
-        public_key: BytesN<65>,
-        origin: Bytes,
-        rp_id_hash: BytesN<32>,
-    ) -> Result<(), Error> {
+    pub fn init(env: Env, public_key: BytesN<65>, origin: Bytes, rp_id_hash: BytesN<32>) -> Result<(), Error> {
         if env.storage().instance().has(&STORAGE_KEY_PK) {
             return Err(Error::AlreadyInitialized);
         }
@@ -233,9 +229,7 @@ impl SmartWallet {
         }
         env.storage().instance().set(&STORAGE_KEY_PK, &public_key);
         env.storage().instance().set(&STORAGE_KEY_ORIGIN, &origin);
-        env.storage()
-            .instance()
-            .set(&STORAGE_KEY_RP_ID_HASH, &rp_id_hash);
+        env.storage().instance().set(&STORAGE_KEY_RP_ID_HASH, &rp_id_hash);
         touch(&env);
         events::Init { origin }.publish(&env);
         Ok(())
@@ -268,12 +262,7 @@ impl SmartWallet {
     /// wallet's own address goes through the passkey `__check_auth` path, so
     /// guardians can't be swapped without the passkey. Clears any pending
     /// recovery, so a proposal made under the old guardian set dies with it.
-    pub fn set_guardians(
-        env: Env,
-        guardians: Vec<Address>,
-        threshold: u32,
-        delay_ledgers: u32,
-    ) -> Result<(), Error> {
+    pub fn set_guardians(env: Env, guardians: Vec<Address>, threshold: u32, delay_ledgers: u32) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         if !env.storage().instance().has(&STORAGE_KEY_PK) {
             return Err(Error::NotInitialized);
@@ -303,11 +292,7 @@ impl SmartWallet {
     /// Replaces any pending proposal. Anyone may submit it; the guardians'
     /// auth entries are what matter. Takes effect via `finalize_recovery`
     /// after the delay, during which the owner's passkey can `cancel_recovery`.
-    pub fn propose_recovery(
-        env: Env,
-        new_public_key: BytesN<65>,
-        approvers: Vec<Address>,
-    ) -> Result<(), Error> {
+    pub fn propose_recovery(env: Env, new_public_key: BytesN<65>, approvers: Vec<Address>) -> Result<(), Error> {
         if new_public_key.get(0) != Some(0x04) {
             return Err(Error::InvalidPublicKey);
         }
@@ -361,8 +346,7 @@ impl SmartWallet {
         };
         env.storage().instance().set(&STORAGE_KEY_RECOVERY, &pending);
         touch(&env);
-        env.events()
-            .publish((symbol_short!("rec_prop"),), pending.ready_ledger);
+        env.events().publish((symbol_short!("rec_prop"),), pending.ready_ledger);
         Ok(())
     }
 
@@ -386,13 +370,10 @@ impl SmartWallet {
         if env.ledger().sequence() < pending.ready_ledger {
             return Err(Error::RecoveryNotReady);
         }
-        env.storage()
-            .instance()
-            .set(&STORAGE_KEY_PK, &pending.public_key);
+        env.storage().instance().set(&STORAGE_KEY_PK, &pending.public_key);
         env.storage().instance().remove(&STORAGE_KEY_RECOVERY);
         touch(&env);
-        env.events()
-            .publish((symbol_short!("rec_done"),), pending.public_key);
+        env.events().publish((symbol_short!("rec_done"),), pending.public_key);
         Ok(())
     }
 }
@@ -472,8 +453,7 @@ impl CustomAccountInterface for SmartWallet {
 
         // authenticator_data: rpIdHash(32) ‖ flags(1) ‖ signCount(4).
         let mut auth_head = [0u8; AUTH_DATA_FIXED_LEN];
-        read_prefix(&signature.authenticator_data, &mut auth_head)
-            .ok_or(Error::AuthenticatorDataTooShort)?;
+        read_prefix(&signature.authenticator_data, &mut auth_head).ok_or(Error::AuthenticatorDataTooShort)?;
         if auth_head[..32] != rp_id_hash.to_array()[..] {
             return Err(Error::RpIdMismatch);
         }
@@ -490,8 +470,8 @@ impl CustomAccountInterface for SmartWallet {
         let mut cdj_buf = [0u8; MAX_CLIENT_DATA_JSON_LEN as usize];
         let cdj = &mut cdj_buf[..cdj_len as usize];
         read_prefix(&signature.client_data_json, cdj).ok_or(Error::ClientDataJsonParseError)?;
-        let (client_data, _) = serde_json_core::from_slice::<ClientDataJson>(cdj)
-            .map_err(|_| Error::ClientDataJsonParseError)?;
+        let (client_data, _) =
+            serde_json_core::from_slice::<ClientDataJson>(cdj).map_err(|_| Error::ClientDataJsonParseError)?;
         if client_data.type_ != "webauthn.get" {
             return Err(Error::TypeMismatch);
         }

@@ -10,3 +10,18 @@ updates:
     labels:
       - ci
       - security
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: deps
+    labels:
+      - dependencies
+      - security
+    ignore:
+      # soroban-sdk's major version is pinned deliberately (see
+      # CONTRIBUTING.md and #57); bump it by hand, never via dependabot.
+      - dependency-name: soroban-sdk
+        update-types: ["version-update:semver-major"]

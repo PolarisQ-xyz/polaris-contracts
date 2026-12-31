@@ -29,13 +29,35 @@ const USER_FUNDS: i128 = INITIAL_LIQUIDITY * 100;
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
-    Split { user: usize, amount: i128 },
-    Merge { user: usize, amount: i128 },
-    Buy { user: usize, side: Prediction, amount: i128 },
-    Sell { user: usize, side: Prediction, amount: i128 },
-    Transfer { from: usize, to: usize, side: Prediction, amount: i128 },
+    Split {
+        user: usize,
+        amount: i128,
+    },
+    Merge {
+        user: usize,
+        amount: i128,
+    },
+    Buy {
+        user: usize,
+        side: Prediction,
+        amount: i128,
+    },
+    Sell {
+        user: usize,
+        side: Prediction,
+        amount: i128,
+    },
+    Transfer {
+        from: usize,
+        to: usize,
+        side: Prediction,
+        amount: i128,
+    },
     /// Cuts relative to the current curve, so every call is a legal decrease.
-    SetFeeCurve { base_cut: u32, min_cut: u32 },
+    SetFeeCurve {
+        base_cut: u32,
+        min_cut: u32,
+    },
 }
 
 /// "Dust" through "far more than the pool holds", covering both success and
@@ -58,8 +80,12 @@ fn op() -> impl Strategy<Value = Op> {
         (holder(), amount()).prop_map(|(user, amount)| Op::Merge { user, amount }),
         (holder(), side(), amount()).prop_map(|(user, side, amount)| Op::Buy { user, side, amount }),
         (holder(), side(), amount()).prop_map(|(user, side, amount)| Op::Sell { user, side, amount }),
-        (holder(), holder(), side(), amount())
-            .prop_map(|(from, to, side, amount)| Op::Transfer { from, to, side, amount }),
+        (holder(), holder(), side(), amount()).prop_map(|(from, to, side, amount)| Op::Transfer {
+            from,
+            to,
+            side,
+            amount
+        }),
         (0u32..=300, 0u32..=50).prop_map(|(base_cut, min_cut)| Op::SetFeeCurve { base_cut, min_cut }),
     ]
 }
@@ -67,13 +93,20 @@ fn op() -> impl Strategy<Value = Op> {
 fn check_open(h: &Harness) {
     assert_solvent(h);
     let m = PolarisPerpetualClient::new(&h.env, &h.market_id).get_market();
-    assert!(m.pool_yes > 0 && m.pool_no > 0, "reserves must stay positive: {} / {}", m.pool_yes, m.pool_no);
+    assert!(
+        m.pool_yes > 0 && m.pool_no > 0,
+        "reserves must stay positive: {} / {}",
+        m.pool_yes,
+        m.pool_no
+    );
 }
 
 fn run(sequence: &[Op]) {
     let mut h = setup_with_fees(INITIAL_LIQUIDITY, false, 1_000, 100);
     // Hundreds of cases: don't write a ledger snapshot file for each.
-    h.env.set_config(EnvTestConfig { capture_snapshot_at_drop: false });
+    h.env.set_config(EnvTestConfig {
+        capture_snapshot_at_drop: false,
+    });
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
     let token = token::Client::new(&h.env, &h.token_id);
 
@@ -114,8 +147,7 @@ fn run(sequence: &[Op]) {
 
     // Net deposits, derived from the holders' wallets rather than from the
     // contract's own accounting.
-    let net_deposits: i128 =
-        INITIAL_LIQUIDITY + holders.iter().map(|a| USER_FUNDS - token.balance(a)).sum::<i128>();
+    let net_deposits: i128 = INITIAL_LIQUIDITY + holders.iter().map(|a| USER_FUNDS - token.balance(a)).sum::<i128>();
 
     client.terminate(&h.admin);
     assert_solvent(&h);
@@ -136,10 +168,17 @@ fn run(sequence: &[Op]) {
     }
 
     let remaining = token.balance(&h.market_id);
-    assert_eq!(redeemed + remaining, net_deposits, "collateral was created or destroyed");
+    assert_eq!(
+        redeemed + remaining,
+        net_deposits,
+        "collateral was created or destroyed"
+    );
     assert!(remaining >= 0, "contract went insolvent: {remaining}");
     // Each redemption floors away at most half a stroop.
-    assert!(remaining < HOLDERS as i128, "more than rounding dust left behind: {remaining}");
+    assert!(
+        remaining < HOLDERS as i128,
+        "more than rounding dust left behind: {remaining}"
+    );
 }
 
 proptest! {

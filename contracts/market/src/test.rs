@@ -177,7 +177,17 @@ fn setup_with_redstone(strike_cents: i128, initial_liquidity: i128) -> (Harness,
     );
 
     (
-        Harness { env, market_id, lazer_id, reflector_id, token_id, admin, treasury, expiry, grace },
+        Harness {
+            env,
+            market_id,
+            lazer_id,
+            reflector_id,
+            token_id,
+            admin,
+            treasury,
+            expiry,
+            grace,
+        },
         redstone_id,
     )
 }
@@ -251,28 +261,84 @@ fn init_rejects_bad_params() {
     let bad_strike = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_strike);
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &0i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32, &treasury, &1000i128, &reflector_config, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &0i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None
+        ),
         Err(Ok(Error::InvalidStrikePrice))
     );
 
     let bad_expiry = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_expiry);
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &1u64, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32, &treasury, &1000i128, &reflector_config, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &1u64,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None
+        ),
         Err(Ok(Error::InvalidExpiry))
     );
 
     let bad_fee = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_fee);
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &1001u32, &20u32, &treasury, &1000i128, &reflector_config, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &1001u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None
+        ),
         Err(Ok(Error::InvalidFeeBps))
     );
 
     let bad_fee_range = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_fee_range);
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &50u32, &100u32, &treasury, &1000i128, &reflector_config, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &50u32,
+            &100u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None
+        ),
         Err(Ok(Error::InvalidFeeBps)),
         "min_fee_bps > base_fee_bps must be rejected"
     );
@@ -286,7 +352,21 @@ fn init_rejects_bad_params() {
         tolerance_bps: REFLECTOR_TOLERANCE_BPS,
     };
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32, &treasury, &1000i128, &too_narrow, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &too_narrow,
+            &None
+        ),
         Err(Ok(Error::InvalidReflectorConfig)),
         "a staleness window narrower than Reflector's own update resolution must be rejected"
     );
@@ -302,8 +382,19 @@ fn init_rejects_bad_params() {
     };
     assert_eq!(
         c.try_initialize(
-            &admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32,
-            &treasury, &1000i128, &reflector_config, &Some(redstone_too_narrow),
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &Some(redstone_too_narrow),
         ),
         Err(Ok(Error::InvalidRedstoneConfig)),
         "same staleness-vs-resolution validation applies to an optionally-configured RedStone leg"
@@ -321,7 +412,21 @@ fn init_rejects_bad_params() {
         tolerance_bps: REFLECTOR_TOLERANCE_BPS,
     };
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32, &treasury, &1000i128, &reflector_too_wide, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_too_wide,
+            &None
+        ),
         Err(Ok(Error::InvalidReflectorConfig)),
         "a staleness window above MAX_STALENESS_SECS must be rejected"
     );
@@ -336,8 +441,19 @@ fn init_rejects_bad_params() {
     };
     assert_eq!(
         c.try_initialize(
-            &admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32,
-            &treasury, &1000i128, &reflector_config, &Some(redstone_too_wide),
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &Some(redstone_too_wide),
         ),
         Err(Ok(Error::InvalidRedstoneConfig)),
         "same oversize cap applies to an optionally-configured RedStone leg"
@@ -346,7 +462,21 @@ fn init_rejects_bad_params() {
     let bad_feed = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_feed);
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &0u32, &100u32, &20u32, &treasury, &1000i128, &reflector_config, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &0u32,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None
+        ),
         Err(Ok(Error::InvalidFeedId)),
         "feed id 0 is the unset-field value, not a real Lazer feed"
     );
@@ -354,7 +484,21 @@ fn init_rejects_bad_params() {
     let bad_grace = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_grace);
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &expiry, &0u64, &lazer_id, &FEED_ID, &100u32, &20u32, &treasury, &1000i128, &reflector_config, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &0u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None
+        ),
         Err(Ok(Error::InvalidGracePeriod)),
         "grace period 0 would make cancel() immediately permissionless"
     );
@@ -362,7 +506,21 @@ fn init_rejects_bad_params() {
     let bad_liquidity = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_liquidity);
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32, &treasury, &0i128, &reflector_config, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &0i128,
+            &reflector_config,
+            &None
+        ),
         Err(Ok(Error::InvalidLiquidity)),
         "an empty pool has no constant-product price"
     );
@@ -374,7 +532,21 @@ fn init_rejects_bad_params() {
     let bad_reflector_decimals = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_reflector_decimals);
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32, &treasury, &1000i128, &reflector_config, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None
+        ),
         Err(Ok(Error::ReflectorDecimalsOutOfRange))
     );
     reflector_client.set_decimals(&REFLECTOR_DECIMALS);
@@ -383,16 +555,30 @@ fn init_rejects_bad_params() {
     let redstone_client = mock_sep40::MockSep40Client::new(&env, &redstone_id);
     let price = 1_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2);
     let ts = env.ledger().timestamp();
-    mock_sep40::MockSep40Client::new(&env, &reflector_id)
-        .set_price(&default_reflector_config(&env, &reflector_id).asset, &price, &ts);
+    mock_sep40::MockSep40Client::new(&env, &reflector_id).set_price(
+        &default_reflector_config(&env, &reflector_id).asset,
+        &price,
+        &ts,
+    );
     redstone_client.set_price(&redstone_decimals_config.asset, &price, &ts);
     redstone_client.set_decimals(&31u32);
     let bad_redstone_decimals = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_redstone_decimals);
     assert_eq!(
         c.try_initialize(
-            &admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32,
-            &treasury, &1000i128, &default_reflector_config(&env, &reflector_id), &Some(redstone_decimals_config),
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &default_reflector_config(&env, &reflector_id),
+            &Some(redstone_decimals_config),
         ),
         Err(Ok(Error::RedstoneDecimalsOutOfRange))
     );
@@ -420,22 +606,46 @@ fn init_rejects_oracle_with_no_price_for_the_asset() {
     let c = PolarisMarketClient::new(&env, &no_reflector_price);
     assert_eq!(
         c.try_initialize(
-            &admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32,
-            &treasury, &1000i128, &default_reflector_config(&env, &reflector_id), &None,
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &default_reflector_config(&env, &reflector_id),
+            &None,
         ),
         Err(Ok(Error::ReflectorPriceUnavailable)),
         "an oracle with no price for the configured asset must be rejected at init"
     );
 
     // Reflector priced, but the configured RedStone leg has no price.
-    mock_sep40::MockSep40Client::new(&env, &reflector_id)
-        .set_price(&default_reflector_config(&env, &reflector_id).asset, &price, &ts);
+    mock_sep40::MockSep40Client::new(&env, &reflector_id).set_price(
+        &default_reflector_config(&env, &reflector_id).asset,
+        &price,
+        &ts,
+    );
     let no_redstone_price = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &no_redstone_price);
     assert_eq!(
         c.try_initialize(
-            &admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32,
-            &treasury, &1000i128, &default_reflector_config(&env, &reflector_id),
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &default_reflector_config(&env, &reflector_id),
             &Some(default_redstone_config(&env, &redstone_id)),
         ),
         Err(Ok(Error::RedstonePriceUnavailable)),
@@ -469,8 +679,19 @@ fn init_returns_the_first_failing_oracle_check_in_documented_order() {
     let c = PolarisMarketClient::new(&env, &env.register(PolarisMarket, ()));
     assert_eq!(
         c.try_initialize(
-            &admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32,
-            &treasury, &1000i128, &reflector_config, &None,
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None,
         ),
         Err(Ok(Error::ReflectorDecimalsOutOfRange)),
         "Reflector decimals are checked before its price"
@@ -485,8 +706,19 @@ fn init_returns_the_first_failing_oracle_check_in_documented_order() {
     let c = PolarisMarketClient::new(&env, &env.register(PolarisMarket, ()));
     assert_eq!(
         c.try_initialize(
-            &admin, &token_id, &6_000_000i128, &expiry, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32,
-            &treasury, &1000i128, &reflector_config, &Some(redstone_config),
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &Some(redstone_config),
         ),
         Err(Ok(Error::RedstoneDecimalsOutOfRange)),
         "RedStone decimals are checked before its price, matching the Reflector leg"
@@ -501,10 +733,7 @@ fn init_seeds_pool_and_pulls_liquidity() {
     assert_eq!(m.pool_yes, 10_000);
     assert_eq!(m.pool_no, 10_000);
     assert_eq!(m.total_supply, 10_000);
-    assert_eq!(
-        token::Client::new(&h.env, &h.token_id).balance(&h.market_id),
-        10_000
-    );
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&h.market_id), 10_000);
     let (yes_bps, no_bps) = client.get_price();
     assert_eq!(yes_bps, 5_000);
     assert_eq!(no_bps, 5_000);
@@ -529,7 +758,10 @@ fn runtime_negative_paths_return_typed_errors() {
     // token transfer or AMM math.
     assert_eq!(client.try_split(&user, &0), Err(Ok(Error::InvalidAmount)));
     assert_eq!(client.try_merge(&user, &0), Err(Ok(Error::InvalidAmount)));
-    assert_eq!(client.try_transfer(&user, &user, &Prediction::Yes, &0), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(
+        client.try_transfer(&user, &user, &Prediction::Yes, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
 
     // NotFinalized: redeem only makes sense after settle/cancel.
     assert_eq!(client.try_redeem(&user), Err(Ok(Error::NotFinalized)));
@@ -548,9 +780,19 @@ fn double_initialize_rejected() {
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     let res = client.try_initialize(
-        &h.admin, &h.token_id, &1_000_000i128, &h.expiry, &h.grace, &h.lazer_id,
-        &FEED_ID, &100u32, &20u32, &h.treasury, &10_000i128,
-        &default_reflector_config(&h.env, &h.reflector_id), &None,
+        &h.admin,
+        &h.token_id,
+        &1_000_000i128,
+        &h.expiry,
+        &h.grace,
+        &h.lazer_id,
+        &FEED_ID,
+        &100u32,
+        &20u32,
+        &h.treasury,
+        &10_000i128,
+        &default_reflector_config(&h.env, &h.reflector_id),
+        &None,
     );
     assert_eq!(res, Err(Ok(Error::AlreadyInitialized)));
 }
@@ -566,17 +808,11 @@ fn split_then_merge_round_trips_collateral() {
 
     client.split(&user, &2_000);
     assert_eq!(client.get_position(&user), (2_000, 2_000));
-    assert_eq!(
-        token::Client::new(&h.env, &h.token_id).balance(&user),
-        3_000
-    );
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&user), 3_000);
 
     client.merge(&user, &2_000);
     assert_eq!(client.get_position(&user), (0, 0));
-    assert_eq!(
-        token::Client::new(&h.env, &h.token_id).balance(&user),
-        5_000
-    );
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&user), 5_000);
 
     assert_solvent(&h);
 }
@@ -588,10 +824,7 @@ fn merge_more_than_held_rejected() {
     fund(&h, &user, 5_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     client.split(&user, &1_000);
-    assert_eq!(
-        client.try_merge(&user, &2_000),
-        Err(Ok(Error::InsufficientBalance))
-    );
+    assert_eq!(client.try_merge(&user, &2_000), Err(Ok(Error::InsufficientBalance)));
 }
 
 // ---------- pause / unpause ----------
@@ -656,8 +889,14 @@ fn set_fee_curve_rejects_any_increase_and_leaves_the_curve_untouched() {
     assert_eq!(client.get_fee(), 80); // fresh market: fee == base
 
     // Raising either bound is rejected and leaves the curve where it was.
-    assert_eq!(client.try_set_fee_curve(&90, &10), Err(Ok(Error::FeeIncreaseNotAllowed)));
-    assert_eq!(client.try_set_fee_curve(&80, &15), Err(Ok(Error::FeeIncreaseNotAllowed)));
+    assert_eq!(
+        client.try_set_fee_curve(&90, &10),
+        Err(Ok(Error::FeeIncreaseNotAllowed))
+    );
+    assert_eq!(
+        client.try_set_fee_curve(&80, &15),
+        Err(Ok(Error::FeeIncreaseNotAllowed))
+    );
     // An inverted curve is InvalidFeeBps, checked before the increase rule.
     assert_eq!(client.try_set_fee_curve(&50, &60), Err(Ok(Error::InvalidFeeBps)));
     let m = client.get_market();
@@ -683,7 +922,12 @@ fn a_decrease_only_change_never_charges_more_at_any_total_supply() {
     let bounds = [0u32, 1, 20, 100, 1000];
     let curves: std::vec::Vec<(u32, u32)> = bounds
         .iter()
-        .flat_map(|&base| bounds.iter().filter(move |&&min| min <= base).map(move |&min| (base, min)))
+        .flat_map(|&base| {
+            bounds
+                .iter()
+                .filter(move |&&min| min <= base)
+                .map(move |&min| (base, min))
+        })
         .collect();
 
     for &(old_base, old_min) in &curves {
@@ -988,8 +1232,14 @@ fn preview_rejects_what_buy_and_sell_reject() {
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
 
-    assert_eq!(client.try_preview_buy(&Prediction::Yes, &0), Err(Ok(Error::InvalidAmount)));
-    assert_eq!(client.try_preview_sell(&Prediction::Yes, &0), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(
+        client.try_preview_buy(&Prediction::Yes, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_preview_sell(&Prediction::Yes, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
 
     let collateral = collateral_for_amount_out(&h, 10_000, 10_000, 5_000);
     assert_eq!(
@@ -999,7 +1249,10 @@ fn preview_rejects_what_buy_and_sell_reject() {
 
     client.pause();
     assert_eq!(client.try_preview_buy(&Prediction::Yes, &1_000), Err(Ok(Error::Paused)));
-    assert_eq!(client.try_preview_sell(&Prediction::Yes, &1_000), Err(Ok(Error::Paused)));
+    assert_eq!(
+        client.try_preview_sell(&Prediction::Yes, &1_000),
+        Err(Ok(Error::Paused))
+    );
     client.unpause();
 
     h.env.ledger().set_timestamp(h.expiry);
@@ -1093,7 +1346,12 @@ fn transfer_bumps_the_instance_ttl() {
 fn settle_before_expiry_rejected() {
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
-    let payload = build_payload(FEED_ID, 60_000_00000000, -8, h.env.ledger().timestamp() as u64 * 1_000_000);
+    let payload = build_payload(
+        FEED_ID,
+        60_000_00000000,
+        -8,
+        h.env.ledger().timestamp() as u64 * 1_000_000,
+    );
     let bytes = Bytes::from_slice(&h.env, &payload);
     let res = client.try_settle(&bytes);
     assert_eq!(res, Err(Ok(Error::ExpiryNotReached)));
@@ -1444,7 +1702,11 @@ fn settle_rejects_when_reflector_has_no_price_yet() {
     let bytes = Bytes::from_slice(&h.env, &payload);
     let res = client.try_settle(&bytes);
     assert_eq!(res, Err(Ok(Error::ReflectorPriceUnavailable)));
-    assert_eq!(client.get_market().status, MarketStatus::Open, "a failed cross-check must not finalize the market");
+    assert_eq!(
+        client.get_market().status,
+        MarketStatus::Open,
+        "a failed cross-check must not finalize the market"
+    );
 }
 
 #[test]
@@ -1486,7 +1748,11 @@ fn settle_rejects_on_gross_lazer_reflector_divergence_and_is_not_stranded() {
     set_reflector_price_cents(&h, 2_000_000); // Reflector: $20,000.00 — 100% apart, way past 150bps
     let res = client.try_settle(&bytes);
     assert_eq!(res, Err(Ok(Error::OracleDivergence)));
-    assert_eq!(client.get_market().status, MarketStatus::Open, "a divergence rejection must not finalize the market");
+    assert_eq!(
+        client.get_market().status,
+        MarketStatus::Open,
+        "a divergence rejection must not finalize the market"
+    );
 
     set_reflector_price_cents(&h, 1_000_000); // corrected to agree
     client.settle(&bytes);
@@ -1579,7 +1845,12 @@ fn preview_settlement_matches_settle_and_changes_nothing() {
     // Zero state change: still open, untouched price/pools.
     let after_preview = client.get_market();
     assert_eq!(
-        (after_preview.status, after_preview.final_price, after_preview.pool_yes, after_preview.pool_no),
+        (
+            after_preview.status,
+            after_preview.final_price,
+            after_preview.pool_yes,
+            after_preview.pool_no
+        ),
         unchanged
     );
 
@@ -1608,7 +1879,12 @@ fn preview_settlement_via_reflector_matches_settle_via_reflector() {
     );
     let after_preview = client.get_market();
     assert_eq!(
-        (after_preview.status, after_preview.final_price, after_preview.pool_yes, after_preview.pool_no),
+        (
+            after_preview.status,
+            after_preview.final_price,
+            after_preview.pool_yes,
+            after_preview.pool_no
+        ),
         unchanged
     );
 
@@ -1620,14 +1896,16 @@ fn preview_settlement_via_reflector_matches_settle_via_reflector() {
 fn preview_settlement_reports_why_it_cannot_resolve_yet() {
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
-    let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.env.ledger().timestamp() as u64 * 1_000_000);
+    let payload = build_payload(
+        FEED_ID,
+        10_000_00000000,
+        -8,
+        h.env.ledger().timestamp() as u64 * 1_000_000,
+    );
     let bytes = Bytes::from_slice(&h.env, &payload);
 
     // Before expiry, the same error settle() would return.
-    assert_eq!(
-        client.try_preview_settlement(&bytes),
-        Err(Ok(Error::ExpiryNotReached))
-    );
+    assert_eq!(client.try_preview_settlement(&bytes), Err(Ok(Error::ExpiryNotReached)));
     assert_eq!(
         client.try_preview_settlement_via_reflector(),
         Err(Ok(Error::ExpiryNotReached))
@@ -1662,10 +1940,7 @@ fn settle_event_records_settlement_source() {
     let events = h.env.events().all();
     let (_, _, data) = events.last().unwrap();
     let (status, cents, source, price_ts, treasury, swept_yes, swept_no) =
-        <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(
-            &h.env, &data,
-        )
-        .unwrap();
+        <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(&h.env, &data).unwrap();
     assert_eq!(status, MarketStatus::ResolvedYes);
     assert_eq!(cents, 1_000_000);
     assert_eq!(source, SettlementSource::Lazer);
@@ -1685,10 +1960,7 @@ fn settle_event_records_settlement_source() {
     let events2 = h2.env.events().all();
     let (_, _, data2) = events2.last().unwrap();
     let (status2, cents2, source2, price_ts2, treasury2, swept_yes2, swept_no2) =
-        <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(
-            &h2.env, &data2,
-        )
-        .unwrap();
+        <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(&h2.env, &data2).unwrap();
     assert_eq!(status2, MarketStatus::ResolvedYes);
     assert_eq!(cents2, 1_000_000);
     assert_eq!(source2, SettlementSource::Reflector);
@@ -1786,11 +2058,19 @@ fn settle_via_reflector_settles_on_the_boundary_print_even_after_later_prints_la
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     let res = REFLECTOR_RESOLUTION_SECS as u64;
     let boundary = h.expiry - h.expiry % res;
-    assert_eq!(boundary, h.expiry - 100, "harness expiry sits 100s past a resolution boundary");
+    assert_eq!(
+        boundary,
+        h.expiry - 100,
+        "harness expiry sits 100s past a resolution boundary"
+    );
     let asset = default_reflector_config(&h.env, &h.reflector_id).asset;
     let reflector_client = mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id);
     reflector_client.set_price(&asset, &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)), &boundary);
-    reflector_client.set_price(&asset, &(999_900i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)), &(h.expiry + 200));
+    reflector_client.set_price(
+        &asset,
+        &(999_900i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
+        &(h.expiry + 200),
+    );
 
     h.env.ledger().set_timestamp(h.expiry + 400);
     client.settle_via_reflector();
@@ -1808,8 +2088,16 @@ fn settle_via_reflector_rejects_when_only_an_older_non_boundary_print_exists() {
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     let asset = default_reflector_config(&h.env, &h.reflector_id).asset;
     let reflector_client = mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id);
-    reflector_client.set_price(&asset, &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)), &(h.expiry - 400));
-    reflector_client.set_price(&asset, &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)), &(h.expiry + 200));
+    reflector_client.set_price(
+        &asset,
+        &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
+        &(h.expiry - 400),
+    );
+    reflector_client.set_price(
+        &asset,
+        &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
+        &(h.expiry + 200),
+    );
     h.env.ledger().set_timestamp(h.expiry + 400);
     let res = client.try_settle_via_reflector();
     assert_eq!(res, Err(Ok(Error::StalePrice)));
@@ -1896,7 +2184,10 @@ fn assert_within_budget(env: &Env, label: &str) {
     let mem = budget.memory_bytes_cost();
     std::println!("{label}: cpu={cpu} mem={mem}");
     assert!(cpu < CPU_BUDGET_LIMIT, "{label} CPU {cpu} exceeds {CPU_BUDGET_LIMIT}");
-    assert!(mem < MEM_BUDGET_LIMIT, "{label} memory {mem} exceeds {MEM_BUDGET_LIMIT}");
+    assert!(
+        mem < MEM_BUDGET_LIMIT,
+        "{label} memory {mem} exceeds {MEM_BUDGET_LIMIT}"
+    );
 }
 
 #[test]
@@ -1986,7 +2277,11 @@ fn settle_rejects_on_redstone_divergence_even_when_reflector_agrees() {
     set_redstone_price_cents(&h.env, &redstone_id, 2_000_000); // $20,000.00 — way past 150bps
     let res = client.try_settle(&bytes);
     assert_eq!(res, Err(Ok(Error::OracleDivergence)));
-    assert_eq!(client.get_market().status, MarketStatus::Open, "a divergence rejection must not finalize the market");
+    assert_eq!(
+        client.get_market().status,
+        MarketStatus::Open,
+        "a divergence rejection must not finalize the market"
+    );
 
     set_redstone_price_cents(&h.env, &redstone_id, 1_000_000); // corrected to agree
     client.settle(&bytes);
@@ -2194,14 +2489,42 @@ fn init_rejects_oversize_expiry_and_grace_period() {
     let bad_expiry = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_expiry);
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &u64::MAX, &3600u64, &lazer_id, &FEED_ID, &100u32, &20u32, &treasury, &1000i128, &reflector_config, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &u64::MAX,
+            &3600u64,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None
+        ),
         Err(Ok(Error::InvalidExpiry))
     );
 
     let bad_grace = env.register(PolarisMarket, ());
     let c = PolarisMarketClient::new(&env, &bad_grace);
     assert_eq!(
-        c.try_initialize(&admin, &token_id, &6_000_000i128, &expiry, &u64::MAX, &lazer_id, &FEED_ID, &100u32, &20u32, &treasury, &1000i128, &reflector_config, &None),
+        c.try_initialize(
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &u64::MAX,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None
+        ),
         Err(Ok(Error::InvalidGracePeriod))
     );
 }
@@ -2223,15 +2546,29 @@ fn init_enforces_expiry_horizon_and_grace_period_product_limits() {
     let fresh = || PolarisMarketClient::new(&env, &env.register(PolarisMarket, ()));
     let init = |c: &PolarisMarketClient, expiry: u64, grace: u64| {
         c.try_initialize(
-            &admin, &token_id, &6_000_000i128, &expiry, &grace, &lazer_id, &FEED_ID, &100u32, &20u32,
-            &treasury, &1000i128, &reflector_config, &None,
+            &admin,
+            &token_id,
+            &6_000_000i128,
+            &expiry,
+            &grace,
+            &lazer_id,
+            &FEED_ID,
+            &100u32,
+            &20u32,
+            &treasury,
+            &1000i128,
+            &reflector_config,
+            &None,
         )
     };
     let at_limit_expiry = now + MAX_EXPIRY_HORIZON_SECS;
     let at_limit_grace = MAX_GRACE_PERIOD_SECS;
 
     // expiry: exactly at the 2-year horizon is accepted, one second past is not.
-    assert!(init(&fresh(), at_limit_expiry, 3600).is_ok(), "expiry at the horizon is allowed");
+    assert!(
+        init(&fresh(), at_limit_expiry, 3600).is_ok(),
+        "expiry at the horizon is allowed"
+    );
     assert_eq!(
         init(&fresh(), at_limit_expiry + 1, 3600),
         Err(Ok(Error::InvalidExpiry)),
@@ -2239,7 +2576,10 @@ fn init_enforces_expiry_horizon_and_grace_period_product_limits() {
     );
 
     // grace period: exactly 30 days is accepted, one second past is not.
-    assert!(init(&fresh(), now + DAY, at_limit_grace).is_ok(), "grace at the limit is allowed");
+    assert!(
+        init(&fresh(), now + DAY, at_limit_grace).is_ok(),
+        "grace at the limit is allowed"
+    );
     assert_eq!(
         init(&fresh(), now + DAY, at_limit_grace + 1),
         Err(Ok(Error::InvalidGracePeriod)),
@@ -2328,10 +2668,7 @@ fn fee_only_taken_on_swaps_never_on_split_merge_or_cancel() {
     client.split(&user, &1_000);
     client.merge(&user, &1_000);
     // split+merge round-trip returns exactly what was put in, no fee skimmed
-    assert_eq!(
-        token::Client::new(&h.env, &h.token_id).balance(&user),
-        5_000
-    );
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&user), 5_000);
     assert_solvent(&h);
 }
 
@@ -2475,17 +2812,10 @@ fn sell_large_enough_to_exhaust_a_reserve_is_rejected() {
 /// `(reserve_in, reserve_out)` lands exactly on `target_out`. `cpmm_out` is
 /// monotonic in `effective_in`, so a binary search finds the boundary trade
 /// without hardcoding fee-curve internals.
-fn collateral_for_amount_out(
-    h: &Harness,
-    reserve_in: i128,
-    reserve_out: i128,
-    target_out: i128,
-) -> i128 {
+fn collateral_for_amount_out(h: &Harness, reserve_in: i128, reserve_out: i128, target_out: i128) -> i128 {
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     let fee_bps = client.get_fee();
-    let out_at = |collateral: i128| {
-        cpmm_out(reserve_in, reserve_out, apply_fee(collateral, fee_bps))
-    };
+    let out_at = |collateral: i128| cpmm_out(reserve_in, reserve_out, apply_fee(collateral, fee_bps));
     let mut lo = 1i128;
     let mut hi = reserve_out * 1_000;
     while lo < hi {
@@ -2636,7 +2966,11 @@ fn resolved_redeem_stays_solvent_for_every_holder(resolve_yes: bool) {
     let m = client.get_market();
     assert_eq!(
         m.status,
-        if resolve_yes { MarketStatus::ResolvedYes } else { MarketStatus::ResolvedNo }
+        if resolve_yes {
+            MarketStatus::ResolvedYes
+        } else {
+            MarketStatus::ResolvedNo
+        }
     );
     assert_solvent(&h);
 
@@ -2667,10 +3001,7 @@ fn resolved_redeem_stays_solvent_for_every_holder(resolve_yes: bool) {
     // beyond what the invariant already pins to total_supply (== 0 here).
     let final_m = client.get_market();
     assert_eq!(final_m.total_supply, 0);
-    assert_eq!(
-        token::Client::new(&h.env, &h.token_id).balance(&h.market_id),
-        0
-    );
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&h.market_id), 0);
     assert_solvent(&h);
 }
 
@@ -2781,9 +3112,16 @@ fn get_fee_returns_typed_error_after_settlement_and_full_redemption() {
 // ---------- fee-driven vs price-driven pool growth (#31) ----------
 
 fn assert_growth_identity(g: &PoolGrowth) {
-    assert_eq!(g.pool_value, g.initial_liquidity + g.fee_growth + g.price_effect, "{g:?}");
+    assert_eq!(
+        g.pool_value,
+        g.initial_liquidity + g.fee_growth + g.price_effect,
+        "{g:?}"
+    );
     assert_eq!(g.fee_growth, g.invariant_liquidity - g.initial_liquidity, "{g:?}");
-    assert!(g.price_effect <= 0, "price movement can only cost the pool, never add to it: {g:?}");
+    assert!(
+        g.price_effect <= 0,
+        "price movement can only cost the pool, never add to it: {g:?}"
+    );
 }
 
 #[test]
@@ -2828,7 +3166,10 @@ fn pool_growth_separates_fee_accrual_from_price_movement() {
     // up as a negative price effect on both, not as growth.
     assert!(fee_g.price_effect < 0 && free_g.price_effect < 0);
     // Without a fee the invariant is unchanged up to rounding...
-    assert!(free_g.fee_growth.abs() <= 1, "a zero-fee trade is not fee growth: {free_g:?}");
+    assert!(
+        free_g.fee_growth.abs() <= 1,
+        "a zero-fee trade is not fee growth: {free_g:?}"
+    );
     // ...and with one, the 1% fee on 10_000 shows up as real growth.
     assert!(fee_g.fee_growth > 1, "{fee_g:?}");
     // The total pool size alone can't tell the two apart this cleanly:
@@ -2855,7 +3196,10 @@ fn fee_growth_accumulates_across_trades_while_the_price_effect_can_unwind() {
     let after_no = client.get_pool_growth();
     assert_growth_identity(&after_no);
     assert!(after_no.fee_growth > after_yes.fee_growth);
-    assert!(after_no.price_effect.abs() < after_yes.price_effect.abs() / 10, "{after_yes:?} {after_no:?}");
+    assert!(
+        after_no.price_effect.abs() < after_yes.price_effect.abs() / 10,
+        "{after_yes:?} {after_no:?}"
+    );
 
     // Selling also pays a fee into the pool.
     let (bob_yes, _) = client.get_position(&bob);
@@ -2898,7 +3242,10 @@ fn pool_growth_is_unavailable_once_settled_and_the_treasury_holds_the_final_pool
     assert_eq!(client.try_get_pool_growth(), Err(Ok(Error::MarketSettledOrCancelled)));
     // The swept reserves are exactly the treasury's shares, so the final
     // breakdown is still recoverable with the same formulas.
-    assert_eq!(client.get_position(&h.treasury), (last_open.pool_yes, last_open.pool_no));
+    assert_eq!(
+        client.get_position(&h.treasury),
+        (last_open.pool_yes, last_open.pool_no)
+    );
 }
 
 // ---------- unambiguous error names (#58) ----------
@@ -2927,16 +3274,28 @@ fn an_expired_open_market_and_a_settled_one_report_different_errors() {
 
     // Past expiry, not yet settled: trading is over, but split/merge are not.
     h.env.ledger().set_timestamp(h.expiry);
-    assert_eq!(client.try_buy(&user, &Prediction::Yes, &100, &0), Err(Ok(Error::MarketExpiredAwaitingSettlement)));
-    assert_eq!(client.try_sell(&user, &Prediction::Yes, &100, &0), Err(Ok(Error::MarketExpiredAwaitingSettlement)));
+    assert_eq!(
+        client.try_buy(&user, &Prediction::Yes, &100, &0),
+        Err(Ok(Error::MarketExpiredAwaitingSettlement))
+    );
+    assert_eq!(
+        client.try_sell(&user, &Prediction::Yes, &100, &0),
+        Err(Ok(Error::MarketExpiredAwaitingSettlement))
+    );
     client.split(&user, &100);
     client.merge(&user, &100);
 
     // Settled: now everything but redeem/transfer reports the other code.
     set_reflector_price_cents(&h, 1_000_000);
     client.settle_via_reflector();
-    assert_eq!(client.try_buy(&user, &Prediction::Yes, &100, &0), Err(Ok(Error::MarketSettledOrCancelled)));
-    assert_eq!(client.try_sell(&user, &Prediction::Yes, &100, &0), Err(Ok(Error::MarketSettledOrCancelled)));
+    assert_eq!(
+        client.try_buy(&user, &Prediction::Yes, &100, &0),
+        Err(Ok(Error::MarketSettledOrCancelled))
+    );
+    assert_eq!(
+        client.try_sell(&user, &Prediction::Yes, &100, &0),
+        Err(Ok(Error::MarketSettledOrCancelled))
+    );
     assert_eq!(client.try_split(&user, &100), Err(Ok(Error::MarketSettledOrCancelled)));
     assert_eq!(client.try_merge(&user, &100), Err(Ok(Error::MarketSettledOrCancelled)));
     assert_solvent(&h);

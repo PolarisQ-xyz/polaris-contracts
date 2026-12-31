@@ -24,9 +24,20 @@ fn setup(initial_liquidity: i128) -> Harness {
     let token_id = sac.address();
     token::StellarAssetClient::new(&env, &token_id).mint(&admin, &(initial_liquidity * 1000));
     let market_id = env.register(PolarisPerpetual, ());
-    PolarisPerpetualClient::new(&env, &market_id)
-        .initialize(&admin, &token_id, &100u32, &20u32, &treasury, &initial_liquidity, &None);
-    Harness { env, market_id, token_id }
+    PolarisPerpetualClient::new(&env, &market_id).initialize(
+        &admin,
+        &token_id,
+        &100u32,
+        &20u32,
+        &treasury,
+        &initial_liquidity,
+        &None,
+    );
+    Harness {
+        env,
+        market_id,
+        token_id,
+    }
 }
 
 fn fund(h: &Harness, who: &Address, amount: i128) {
@@ -75,8 +86,14 @@ fn transfer_rejects_non_positive_amount() {
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
 
     client.split(&alice, &1_000);
-    assert_eq!(client.try_transfer(&alice, &bob, &Prediction::Yes, &0), Err(Ok(Error::InvalidAmount)));
-    assert_eq!(client.try_transfer(&alice, &bob, &Prediction::Yes, &-1), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(
+        client.try_transfer(&alice, &bob, &Prediction::Yes, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_transfer(&alice, &bob, &Prediction::Yes, &-1),
+        Err(Ok(Error::InvalidAmount))
+    );
     assert_eq!(client.get_position(&alice), (1_000, 1_000));
 }
 
@@ -98,5 +115,8 @@ fn transfer_leaves_pool_reserves_and_total_supply_untouched() {
     assert_eq!(after.pool_no, before.pool_no);
     assert_eq!(after.total_supply, before.total_supply);
     // Collateral held by the contract is unchanged too: a pure position move.
-    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&h.market_id), after.total_supply);
+    assert_eq!(
+        token::Client::new(&h.env, &h.token_id).balance(&h.market_id),
+        after.total_supply
+    );
 }

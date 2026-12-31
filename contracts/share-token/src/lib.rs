@@ -38,7 +38,10 @@ struct AllowanceValue {
 }
 
 fn balance_of(env: &Env, a: &Address) -> i128 {
-    env.storage().persistent().get(&DataKey::Balance(a.clone())).unwrap_or(0)
+    env.storage()
+        .persistent()
+        .get(&DataKey::Balance(a.clone()))
+        .unwrap_or(0)
 }
 
 fn set_balance(env: &Env, a: &Address, v: i128) {
@@ -60,10 +63,16 @@ fn move_balance(env: &Env, from: &Address, to: &Address, amount: i128) -> Result
 }
 
 fn read_allowance(env: &Env, from: &Address, spender: &Address) -> AllowanceValue {
-    let v: Option<AllowanceValue> = env.storage().persistent().get(&DataKey::Allowance(from.clone(), spender.clone()));
+    let v: Option<AllowanceValue> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::Allowance(from.clone(), spender.clone()));
     match v {
         Some(a) if a.expiration_ledger >= env.ledger().sequence() => a,
-        _ => AllowanceValue { amount: 0, expiration_ledger: 0 },
+        _ => AllowanceValue {
+            amount: 0,
+            expiration_ledger: 0,
+        },
     }
 }
 
@@ -77,7 +86,10 @@ fn spend_allowance(env: &Env, from: &Address, spender: &Address, amount: i128) -
     }
     env.storage().persistent().set(
         &DataKey::Allowance(from.clone(), spender.clone()),
-        &AllowanceValue { amount: a.amount - amount, expiration_ledger: a.expiration_ledger },
+        &AllowanceValue {
+            amount: a.amount - amount,
+            expiration_ledger: a.expiration_ledger,
+        },
     );
     Ok(())
 }
@@ -99,7 +111,11 @@ impl ShareToken {
 
     /// Mint `amount` to `to`. Only the minter (the market) may call this.
     pub fn mint(env: Env, to: Address, amount: i128) -> Result<(), Error> {
-        let minter: Address = env.storage().instance().get(&DataKey::Minter).ok_or(Error::NotInitialized)?;
+        let minter: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Minter)
+            .ok_or(Error::NotInitialized)?;
         minter.require_auth();
         if amount < 0 {
             return Err(Error::InvalidAmount);
@@ -117,7 +133,13 @@ impl ShareToken {
         read_allowance(&env, &from, &spender).amount
     }
 
-    pub fn approve(env: Env, from: Address, spender: Address, amount: i128, expiration_ledger: u32) -> Result<(), Error> {
+    pub fn approve(
+        env: Env,
+        from: Address,
+        spender: Address,
+        amount: i128,
+        expiration_ledger: u32,
+    ) -> Result<(), Error> {
         from.require_auth();
         if amount < 0 {
             return Err(Error::InvalidAmount);
@@ -125,9 +147,13 @@ impl ShareToken {
         if amount > 0 && expiration_ledger < env.ledger().sequence() {
             return Err(Error::AllowanceExpired);
         }
-        env.storage()
-            .persistent()
-            .set(&DataKey::Allowance(from, spender), &AllowanceValue { amount, expiration_ledger });
+        env.storage().persistent().set(
+            &DataKey::Allowance(from, spender),
+            &AllowanceValue {
+                amount,
+                expiration_ledger,
+            },
+        );
         Ok(())
     }
 
