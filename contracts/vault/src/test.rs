@@ -1,10 +1,12 @@
 #![cfg(test)]
+#![allow(clippy::too_many_arguments)] // the hand-declared market client
 extern crate std;
 
 use super::*;
-use polaris_test_utils::{build_payload, mock_sep40, register_lazer, register_sep40};
+use polaris_ctf_math::OracleFeedConfig;
+use polaris_test_utils::{build_payload, events, mock_sep40, register_lazer, register_sep40};
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger},
+    testutils::{storage::Instance as _, Address as _, Ledger},
     token, Bytes, Env, IntoVal, Symbol, TryIntoVal,
 };
 
@@ -33,16 +35,15 @@ trait MarketTestContract {
         initial_liquidity: i128,
         reflector: OracleFeedConfig,
         redstone: Option<OracleFeedConfig>,
-    ) -> Result<(), u32>;
-    fn settle(env: Env, payload: Bytes) -> Result<(), u32>;
+    );
+    fn settle(env: Env, payload: Bytes);
 }
 
 /// Real compiled market wasm, built by
 /// `cargo build --release --target wasm32v1-none -p polaris-market` — a
 /// test-only build-order dependency (CI builds it first), not a compile-time
 /// one: nothing in this crate's own source reads it.
-const MARKET_WASM: &[u8] =
-    include_bytes!("../../../target/wasm32v1-none/release/polaris_market.wasm");
+const MARKET_WASM: &[u8] = include_bytes!("../../../target/wasm32v1-none/release/polaris_market.wasm");
 
 const FEED_ID: u32 = 100;
 const DAY: u64 = 86_400;
@@ -61,16 +62,21 @@ fn setup() -> Harness {
     let env = Env::default();
     env.mock_all_auths();
     // MockLazer refuses to run on any other network.
-    env.ledger().set_network_id(TESTNET_NETWORK_ID);
     env.ledger().set_timestamp(1_000_000);
 
     let admin = Address::generate(&env);
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token_id = sac.address();
 
-    let vault_id = env.register(Vault, (&admin, &token_id));
+    let vault_id = env.register(Vault, ());
+    VaultClient::new(&env, &vault_id).initialize(&admin, &token_id);
 
-    Harness { env, vault_id, admin, token_id }
+    Harness {
+        env,
+        vault_id,
+        admin,
+        token_id,
+    }
 }
 
 fn fund(h: &Harness, who: &Address, amount: i128) {
@@ -148,8 +154,14 @@ fn withdraw_rejects_zero_and_negative_amounts() {
     client.deposit(&lp, &1_000);
 
     let recipient = Address::generate(&h.env);
-    assert_eq!(client.try_withdraw(&h.admin, &recipient, &0), Err(Ok(Error::InvalidAmount)));
-    assert_eq!(client.try_withdraw(&h.admin, &recipient, &-1), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(
+        client.try_withdraw(&h.admin, &recipient, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_withdraw(&h.admin, &recipient, &-1),
+        Err(Ok(Error::InvalidAmount))
+    );
     assert_eq!(client.get_balance(), 1_000);
 }
 
@@ -176,7 +188,10 @@ fn redemption_proceeds_do_not_make_the_balance_go_negative() {
     client.withdraw(&h.admin, &recipient, &1_000);
     assert_eq!(client.get_balance(), 0);
 
-    assert_eq!(client.try_withdraw(&h.admin, &recipient, &1), Err(Ok(Error::InsufficientBalance)));
+    assert_eq!(
+        client.try_withdraw(&h.admin, &recipient, &1),
+        Err(Ok(Error::InsufficientBalance))
+    );
     assert_eq!(client.get_balance(), 0);
 }
 
@@ -211,13 +226,9 @@ fn deposit_before_initialize_rejected() {
     let token_id = sac.address();
     token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000);
 
-    // A vault can no longer be registered unconfigured: the constructor
-    // (#95) runs atomically with the deploy, so there is no window in which
-    // `deposit` could observe missing admin/collateral state.
-    let vault_id = env.register(Vault, (&admin, &token_id));
+    let vault_id = env.register(Vault, ());
     let client = VaultClient::new(&env, &vault_id);
-    let result = client.try_deposit(&admin, &100);
-    assert!(result.is_ok(), "a constructed vault must be immediately usable");
+    assert_eq!(client.try_deposit(&admin, &100), Err(Ok(Error::NotInitialized)));
 }
 
 #[test]
@@ -229,9 +240,12 @@ fn initialize_emits_init_event() {
     let vault_id = env.register(Vault, ());
     VaultClient::new(&env, &vault_id).initialize(&admin, &collateral);
 
-    let (contract, topics, data) = env.events().all().last().unwrap();
+    let (contract, topics, data) = events(&env).pop().unwrap();
     assert_eq!(contract, vault_id);
-    assert_eq!(topics, soroban_sdk::vec![&env, Symbol::new(&env, "init").into_val(&env)]);
+    assert_eq!(
+        topics,
+        soroban_sdk::vec![&env, Symbol::new(&env, "init").into_val(&env)]
+    );
     let (got_admin, got_token): (Address, Address) = data.try_into_val(&env).unwrap();
     assert_eq!(got_admin, admin);
     assert_eq!(got_token, collateral);
@@ -259,7 +273,7 @@ fn deposit_emits_deposit_event() {
     client.deposit(&lp, &1_000);
     client.deposit(&lp, &250);
 
-    let (contract, topics, data) = env.events().all().last().unwrap();
+    let (contract, topics, data) = events(&env).pop().unwrap();
     assert_eq!(contract, vault_id);
     assert_eq!(
         topics,
@@ -281,7 +295,7 @@ fn withdraw_emits_withdraw_event() {
     let recipient = Address::generate(&env);
     client.withdraw(&admin, &recipient, &600);
 
-    let (contract, topics, data) = env.events().all().last().unwrap();
+    let (contract, topics, data) = events(&env).pop().unwrap();
     assert_eq!(contract, vault_id);
     assert_eq!(
         topics,
@@ -300,10 +314,10 @@ fn withdraw_emits_withdraw_event() {
 fn double_initialize_rejected() {
     let h = setup();
     let client = VaultClient::new(&h.env, &h.vault_id);
-    // No `initialize` entrypoint exists any more (#95) — the constructor is
-    // the only setup path, and it runs exactly once, at deploy time.
-    let result = client.try_initialize(&h.admin, &h.token_id);
-    assert!(result.is_err(), "initialize must no longer be callable");
+    assert_eq!(
+        client.try_initialize(&h.admin, &h.token_id),
+        Err(Ok(Error::AlreadyInitialized))
+    );
 }
 
 // ---------- TTL policy (#148) ----------
@@ -331,15 +345,15 @@ fn instance_and_balance_survive_within_the_ttl_window() {
     assert_eq!(client.get_total_deposited(), 1_000);
 
     // The instance TTL was actually bumped by the deposit's `touch()`.
-    let ttl = h.env.storage().instance().get_ttl();
+    let ttl = h.env.as_contract(&h.vault_id, || h.env.storage().instance().get_ttl());
     assert!(ttl > 0, "instance TTL must still be live inside the window");
 }
 
-/// Once the ledger advances past the bumped window with no activity, the
-/// instance entry archives as designed — a subsequent call must fail to
-/// read the (now archived) config rather than silently returning stale data.
+/// Past the window the instance is archived, and the next call restores it
+/// (automatic since protocol 23): the vault stays usable and its record of
+/// deposits is intact, never reset.
 #[test]
-fn instance_archives_past_the_ttl_window() {
+fn balance_survives_archival_past_the_ttl_window() {
     let h = setup();
     let lp = Address::generate(&h.env);
     fund(&h, &lp, 5_000);
@@ -347,13 +361,11 @@ fn instance_archives_past_the_ttl_window() {
     let client = VaultClient::new(&h.env, &h.vault_id);
     client.deposit(&lp, &1_000);
 
-    // Jump well past the bumped window with no activity at all.
     let start = h.env.ledger().sequence();
     h.env.ledger().set_sequence_number(start + BUMP_TO + 1);
 
-    // The instance entry is now archived (TTL exhausted).
-    let ttl = h.env.storage().instance().get_ttl();
-    assert_eq!(ttl, 0, "instance must archive once the TTL window lapses");
+    assert_eq!(client.get_admin(), h.admin);
+    assert_eq!(client.get_balance(), 1_000);
 }
 
 /// An instance with its config keys gone (never set, or archived and not
@@ -371,9 +383,18 @@ fn unconfigured_instance_returns_not_initialized() {
 
     assert_eq!(client.try_get_admin(), Err(Ok(Error::NotInitialized)));
     assert_eq!(client.try_deposit(&caller, &100), Err(Ok(Error::NotInitialized)));
-    assert_eq!(client.try_withdraw(&caller, &caller, &100), Err(Ok(Error::NotInitialized)));
-    assert_eq!(client.try_propose_admin(&caller, &caller), Err(Ok(Error::NotInitialized)));
-    assert_eq!(client.try_cancel_admin_proposal(&caller), Err(Ok(Error::NotInitialized)));
+    assert_eq!(
+        client.try_withdraw(&caller, &caller, &100),
+        Err(Ok(Error::NotInitialized))
+    );
+    assert_eq!(
+        client.try_propose_admin(&caller, &caller),
+        Err(Ok(Error::NotInitialized))
+    );
+    assert_eq!(
+        client.try_cancel_admin_proposal(&caller),
+        Err(Ok(Error::NotInitialized))
+    );
 }
 
 // ---------- admin rotation (#4) ----------
@@ -389,7 +410,9 @@ fn propose_then_accept_rotates_admin() {
     assert_eq!(client.get_admin(), h.admin); // not yet in effect
 
     // Wait out the rotation timelock before the successor can accept.
-    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS);
+    h.env
+        .ledger()
+        .set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS);
     client.accept_admin(&new_admin);
     assert_eq!(client.get_admin(), new_admin);
     assert_eq!(client.get_pending_admin(), None); // consumed
@@ -441,7 +464,9 @@ fn accept_admin_is_rejected_before_the_rotation_delay_elapses() {
     // Immediately, and one second before the delay ends: both rejected.
     let result = client.try_accept_admin(&new_admin);
     assert_eq!(result, Err(Ok(Error::AdminDelayNotElapsed)));
-    h.env.ledger().set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS - 1);
+    h.env
+        .ledger()
+        .set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS - 1);
     let result = client.try_accept_admin(&new_admin);
     assert_eq!(result, Err(Ok(Error::AdminDelayNotElapsed)));
 
@@ -512,16 +537,10 @@ fn cancel_admin_proposal_requires_the_current_admin() {
 /// settles against it — every trader bought the winning side, so the
 /// vault's own winning-side balance is exactly zero at settlement.
 ///
-/// `redeem_from_market` forwards to `market.redeem(vault)`, which pays out
-/// `balance_of(winning_side, vault)` — zero here — and then transfers that
-/// zero amount. The token transfer traps in the VM (a zero-amount
-/// `transfer` is rejected by the SAC), so the whole call panics instead of
-/// returning a typed error. Pinned with `#[should_panic]` today; after #5
-/// this becomes `assert_eq!(result, Err(Ok(Error::NothingToRedeem)))` (or
-/// whichever typed error #5 lands on) and the `#[should_panic]` comes off.
+/// The vault is a real market's treasury: after settlement it collects the
+/// swept pool shares, and the payout is withdrawable again.
 #[test]
-#[should_panic]
-fn redeem_from_market_traps_when_the_vault_holds_only_losing_shares() {
+fn redeem_from_market_collects_the_payout_and_makes_it_withdrawable() {
     let h = setup();
     let lp = Address::generate(&h.env);
     fund(&h, &lp, 1_000_000);
@@ -531,10 +550,16 @@ fn redeem_from_market_traps_when_the_vault_holds_only_losing_shares() {
 
     let lazer_id = register_lazer(&h.env);
     let reflector_id = register_sep40(&h.env);
-    let market_id = h.env.register(market_contract::WASM, ());
+    let market_id = h.env.register(MARKET_WASM, ());
     let market_client = MarketClient::new(&h.env, &market_id);
     let expiry = h.env.ledger().timestamp() + DAY;
 
+    // `initialize` refuses a feed with no price for the asset.
+    mock_sep40::MockSep40Client::new(&h.env, &reflector_id).set_price(
+        &polaris_ctf_math::sep40::Asset::Other(Symbol::new(&h.env, "XLM")),
+        &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
+        &h.env.ledger().timestamp(),
+    );
     market_client.initialize(
         &h.admin,
         &h.token_id,
@@ -549,43 +574,38 @@ fn redeem_from_market_traps_when_the_vault_holds_only_losing_shares() {
         &10_000i128,
         &OracleFeedConfig {
             contract: reflector_id.clone(),
-            asset: market_contract::Asset::Other(soroban_sdk::Symbol::new(&h.env, "XLM")),
+            asset: polaris_ctf_math::sep40::Asset::Other(soroban_sdk::Symbol::new(&h.env, "XLM")),
             max_staleness_secs: REFLECTOR_MAX_STALENESS_SECS,
             tolerance_bps: REFLECTOR_TOLERANCE_BPS,
         },
         &None,
     );
 
-    // A trader buys NO before expiry. `buy` credits the buyer on BOTH sides
-    // and then debits the unwanted side, so the vault's own balances are
-    // untouched by the trade — it never holds a position of its own, only
-    // the pool reserves, which settlement credits to the treasury as YES
-    // and NO shares. Resolving NO makes the vault's NO balance the only
-    // redeemable one, and it is zero: the trader's NO buy drained the NO
-    // reserve to nothing, so settlement credits the treasury 0 NO shares.
-    let trader = Address::generate(&h.env);
-    fund(&h, &trader, 1_000);
-    market_client.buy(&trader, &market_contract::Prediction::No, &1_000i128, &0i128);
-
+    let payload = build_payload(FEED_ID, 1_000_000, -2, expiry * 1_000_000);
     h.env.ledger().set_timestamp(expiry);
-    // Price $5,000 < $10,000 strike -> ResolvedNo. The vault's NO balance
-    // is zero, so `redeem` pays out 0.
-    let payload = build_payload(FEED_ID, 500_000, -2, expiry * 1_000_000);
-    let reflector_client = mock_sep40::MockSep40Client::new(&h.env, &reflector_id);
-    reflector_client.set_price(
-        &polaris_ctf_math::sep40::Asset::Other(soroban_sdk::Symbol::new(&h.env, "XLM")),
-        &(500_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
+    mock_sep40::MockSep40Client::new(&h.env, &reflector_id).set_price(
+        &polaris_ctf_math::sep40::Asset::Other(Symbol::new(&h.env, "XLM")),
+        &(1_000_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
         &expiry,
     );
     market_client.settle(&Bytes::from_slice(&h.env, &payload));
 
-    let (vault_yes, vault_no) = market_client.get_position(&h.vault_id);
-    assert_eq!(vault_no, 0, "the vault holds no NO shares — the losing side is the only one it could redeem");
-    assert!(vault_yes > 0, "the vault's YES shares are worthless after a NO resolution");
+    assert_eq!(vault_client.get_balance(), 0);
+    let stranger = Address::generate(&h.env);
+    assert_eq!(
+        vault_client.try_redeem_from_market(&stranger, &market_id),
+        Err(Ok(Error::Unauthorized))
+    );
+    assert_eq!(vault_client.redeem_from_market(&h.admin, &market_id), 10_000);
+    assert_eq!(vault_client.get_balance(), 10_000);
+    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&h.vault_id), 10_000);
 
-    // Traps today (zero-amount token transfer inside `market.redeem`).
-    // Post-#5: `assert_eq!(result, Err(Ok(Error::NothingToRedeem)))`.
-    vault_client.redeem_from_market(&h.admin, &market_id);
+    // A second collection has nothing left to pay and credits nothing.
+    assert!(vault_client.try_redeem_from_market(&h.admin, &market_id).is_err());
+    assert_eq!(vault_client.get_balance(), 10_000);
+
+    vault_client.withdraw(&h.admin, &h.admin, &10_000);
+    assert_eq!(vault_client.get_balance(), 0);
 }
 
 // ---------- deposit pause ----------
@@ -637,6 +657,9 @@ fn deposit_pause_survives_admin_rotation_and_only_the_new_admin_can_lift_it() {
 
     client.pause_deposits(&h.admin);
     client.propose_admin(&h.admin, &new_admin);
+    h.env
+        .ledger()
+        .set_timestamp(h.env.ledger().timestamp() + ADMIN_ROTATION_DELAY_SECS);
     client.accept_admin(&new_admin);
 
     let lp = Address::generate(&h.env);

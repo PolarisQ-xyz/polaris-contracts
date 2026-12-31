@@ -1,4 +1,6 @@
 #![no_std]
+// Tech debt: a few events still use the pre-`#[contractevent]` publish call.
+#![allow(deprecated)]
 
 //! Polaris vault: pooled liquidity with an admin-rotatable authority.
 //!
@@ -12,7 +14,8 @@
 
 use polaris_ctf_math::touch;
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol,
+    contract, contractclient, contracterror, contractevent, contractimpl, contracttype, symbol_short, token, Address,
+    Env, Symbol,
 };
 
 const STORAGE_KEY_ADMIN: Symbol = symbol_short!("admin");
@@ -31,10 +34,19 @@ const STORAGE_KEY_DEPOSITS_PAUSED: Symbol = symbol_short!("deppause");
 /// proposal is dead and `accept_admin` rejects it.
 const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
-const EVENT_ADMIN_PROPOSED: Symbol = symbol_short!("admin_prop");
-const EVENT_ADMIN_ACCEPTED: Symbol = symbol_short!("admin_acc");
-const EVENT_ADMIN_PROPOSAL_CANCELLED: Symbol = symbol_short!("admin_canc");
-const EVENT_ADMIN_PROPOSAL_EXPIRED: Symbol = symbol_short!("admin_exp");
+/// Minimum time between `propose_admin` and when `accept_admin` may succeed.
+/// Gives users a reaction window (e.g. to withdraw) before the authority moves.
+const ADMIN_ROTATION_DELAY_SECS: u64 = 24 * 60 * 60;
+
+/// Persistent-storage TTL policy, matching `docs/storage.md`.
+const BUMP_THRESHOLD: u32 = 500_000;
+const BUMP_TO: u32 = 535_680;
+
+const EVENT_INIT: Symbol = symbol_short!("init");
+const EVENT_DEPOSIT: Symbol = symbol_short!("deposit");
+const EVENT_WITHDRAW: Symbol = symbol_short!("withdraw");
+const EVENT_MARKET_SEEDED: Symbol = symbol_short!("mkt_seed");
+const EVENT_MARKET_REDEEMED: Symbol = symbol_short!("mkt_rdm");
 const EVENT_DEPOSITS_PAUSED: Symbol = symbol_short!("dpaused");
 const EVENT_DEPOSITS_UNPAUSED: Symbol = symbol_short!("dunpaused");
 
@@ -47,7 +59,10 @@ pub enum Error {
     Unauthorized = 3,
     NoPendingAdmin = 4,
     ProposalExpired = 5,
+    InvalidAmount = 6,
     Paused = 7,
+    AdminDelayNotElapsed = 8,
+    InsufficientBalance = 9,
 }
 
 #[contracttype]
@@ -87,6 +102,15 @@ pub struct AdminAccepted {
     pub new_admin: Address,
 }
 
+/// The one `polaris-market` entrypoint the vault calls. Declared by hand, not
+/// as a crate dependency: linking the market crate would merge its exported
+/// wasm functions into this contract's.
+#[allow(dead_code)]
+#[contractclient(name = "MarketRedeemClient")]
+trait MarketContract {
+    fn redeem(env: Env, user: Address) -> i128;
+}
+
 #[contract]
 pub struct Vault;
 
@@ -119,6 +143,7 @@ impl Vault {
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &0i128);
         env.storage().instance().set(&STORAGE_KEY_TOTAL_DEPOSITED, &0i128);
         env.events().publish((EVENT_INIT,), (admin, token));
+        touch(&env);
         Ok(())
     }
 
@@ -164,12 +189,13 @@ impl Vault {
             return Err(Error::InvalidAmount);
         }
         let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
-        token::Client::new(&env, &token_id).transfer(&from, &env.current_contract_address(), &amount);
+        token::Client::new(&env, &token_id).transfer(&from, env.current_contract_address(), &amount);
         let balance = Self::get_balance(env.clone()) + amount;
         let total = Self::get_total_deposited(env.clone()) + amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
         env.storage().instance().set(&STORAGE_KEY_TOTAL_DEPOSITED, &total);
         env.events().publish((EVENT_DEPOSIT, from), (amount, total, balance));
+        touch(&env);
         Ok(())
     }
 
@@ -196,16 +222,27 @@ impl Vault {
         Ok(())
     }
 
+    /// Withdrawals are capped at `get_balance()`: deposits plus payouts
+    /// collected by `redeem_from_market`, less what has left. Tokens sent to
+    /// the vault directly are not credited, so they cannot be withdrawn here.
     pub fn withdraw(env: Env, admin: Address, to: Address, amount: i128) -> Result<(), Error> {
         let stored = load_admin(&env)?;
         if admin != stored {
             return Err(Error::Unauthorized);
         }
         admin.require_auth();
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+        let current = Self::get_balance(env.clone());
+        if amount > current {
+            return Err(Error::InsufficientBalance);
+        }
         let token_id = load_token(&env)?;
         token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &to, &amount);
-        let balance = Self::get_balance(env.clone()) - amount;
+        let balance = current - amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
+        env.events().publish((EVENT_WITHDRAW, to), (admin, amount, balance));
         touch(&env);
         Ok(())
     }
@@ -227,11 +264,40 @@ impl Vault {
             return Err(Error::InsufficientBalance);
         }
         let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
-        token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &to, &amount);
+        token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &market_id, &amount);
         let balance = current - amount;
         env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
-        env.events().publish((EVENT_WITHDRAW, to), (admin, amount, balance));
+
+        let key = (STORAGE_KEY_MARKETS, market_id.clone());
+        env.storage().persistent().set(&key, &true);
+        env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_TO);
+
+        env.events().publish((EVENT_MARKET_SEEDED, market_id), amount);
+        touch(&env);
         Ok(())
+    }
+
+    /// Collects this vault's payout from a settled or cancelled market it is
+    /// the `treasury` of, and credits it to `get_balance()` so it can fund the
+    /// next market. The market pays only the shares the vault itself holds.
+    pub fn redeem_from_market(env: Env, admin: Address, market_id: Address) -> Result<i128, Error> {
+        let stored = load_admin(&env)?;
+        if admin != stored {
+            return Err(Error::Unauthorized);
+        }
+        admin.require_auth();
+        // Credit what actually arrived, not what `market_id` claims to have
+        // paid: the address is caller-supplied.
+        let token = token::Client::new(&env, &load_token(&env)?);
+        let vault = env.current_contract_address();
+        let before = token.balance(&vault);
+        MarketRedeemClient::new(&env, &market_id).redeem(&vault);
+        let payout = token.balance(&vault) - before;
+        let balance = Self::get_balance(env.clone()) + payout;
+        env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
+        env.events().publish((EVENT_MARKET_REDEEMED, market_id), payout);
+        touch(&env);
+        Ok(payout)
     }
 
     pub fn is_market_seeded(env: Env, market_id: Address) -> bool {
@@ -315,3 +381,6 @@ impl Vault {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod test;
