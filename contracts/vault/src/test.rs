@@ -45,6 +45,8 @@ trait MarketTestContract {
 /// one: nothing in this crate's own source reads it.
 const MARKET_WASM: &[u8] = include_bytes!("../../../target/wasm32v1-none/release/polaris_market.wasm");
 
+/// What `polaris_ctf_math::touch` extends the instance to.
+const BUMP_TO: u32 = 535_680;
 const FEED_ID: u32 = 100;
 const DAY: u64 = 86_400;
 const REFLECTOR_DECIMALS: u32 = 14; // matches the real Reflector testnet oracle, confirmed live
@@ -193,28 +195,6 @@ fn redemption_proceeds_do_not_make_the_balance_go_negative() {
         Err(Ok(Error::InsufficientBalance))
     );
     assert_eq!(client.get_balance(), 0);
-}
-
-#[test]
-fn seed_market_records_the_market_and_moves_capital() {
-    let h = setup();
-    let lp = Address::generate(&h.env);
-    fund(&h, &lp, 5_000);
-    let client = VaultClient::new(&h.env, &h.vault_id);
-    client.deposit(&lp, &1_000);
-
-    let market = Address::generate(&h.env);
-    assert!(!client.is_market_seeded(&market));
-
-    client.seed_market(&h.admin, &market, &600);
-    assert!(client.is_market_seeded(&market));
-    assert_eq!(client.get_balance(), 400);
-    assert_eq!(token::Client::new(&h.env, &h.token_id).balance(&market), 600);
-
-    let not_admin = Address::generate(&h.env);
-    let result = client.try_seed_market(&not_admin, &market, &100);
-    assert_eq!(result, Err(Ok(Error::Unauthorized)));
-    assert_eq!(client.get_balance(), 400);
 }
 
 #[test]

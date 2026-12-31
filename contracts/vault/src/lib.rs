@@ -23,9 +23,6 @@ const STORAGE_KEY_TOKEN: Symbol = symbol_short!("token");
 const STORAGE_KEY_BALANCE: Symbol = symbol_short!("balance");
 const STORAGE_KEY_TOTAL_DEPOSITED: Symbol = symbol_short!("total");
 const STORAGE_KEY_PENDING_ADMIN: Symbol = symbol_short!("pending");
-/// `market_id -> ()` for every market this vault has seeded via
-/// `seed_market` — the on-chain record of what capital is deployed where.
-const STORAGE_KEY_MARKETS: Symbol = symbol_short!("markets");
 /// Present (and `true`) while deposits are halted by `pause_deposits`.
 /// A missing key reads as "not paused", so existing instances need no migration.
 const STORAGE_KEY_DEPOSITS_PAUSED: Symbol = symbol_short!("deppause");
@@ -38,14 +35,9 @@ const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 /// Gives users a reaction window (e.g. to withdraw) before the authority moves.
 const ADMIN_ROTATION_DELAY_SECS: u64 = 24 * 60 * 60;
 
-/// Persistent-storage TTL policy, matching `docs/storage.md`.
-const BUMP_THRESHOLD: u32 = 500_000;
-const BUMP_TO: u32 = 535_680;
-
 const EVENT_INIT: Symbol = symbol_short!("init");
 const EVENT_DEPOSIT: Symbol = symbol_short!("deposit");
 const EVENT_WITHDRAW: Symbol = symbol_short!("withdraw");
-const EVENT_MARKET_SEEDED: Symbol = symbol_short!("mkt_seed");
 const EVENT_MARKET_REDEEMED: Symbol = symbol_short!("mkt_rdm");
 const EVENT_DEPOSITS_PAUSED: Symbol = symbol_short!("dpaused");
 const EVENT_DEPOSITS_UNPAUSED: Symbol = symbol_short!("dunpaused");
@@ -247,36 +239,6 @@ impl Vault {
         Ok(())
     }
 
-    /// Moves `amount` of seed liquidity to `market_id` and records that this
-    /// vault is funding it. Unlike `withdraw`, the market is named explicitly,
-    /// so the vault's on-chain record of deployed capital stays accurate.
-    pub fn seed_market(env: Env, admin: Address, market_id: Address, amount: i128) -> Result<(), Error> {
-        let stored: Address = env.storage().instance().get(&STORAGE_KEY_ADMIN).unwrap();
-        if admin != stored {
-            return Err(Error::Unauthorized);
-        }
-        admin.require_auth();
-        if amount <= 0 {
-            return Err(Error::InvalidAmount);
-        }
-        let current = Self::get_balance(env.clone());
-        if amount > current {
-            return Err(Error::InsufficientBalance);
-        }
-        let token_id: Address = env.storage().instance().get(&STORAGE_KEY_TOKEN).unwrap();
-        token::Client::new(&env, &token_id).transfer(&env.current_contract_address(), &market_id, &amount);
-        let balance = current - amount;
-        env.storage().instance().set(&STORAGE_KEY_BALANCE, &balance);
-
-        let key = (STORAGE_KEY_MARKETS, market_id.clone());
-        env.storage().persistent().set(&key, &true);
-        env.storage().persistent().extend_ttl(&key, BUMP_THRESHOLD, BUMP_TO);
-
-        env.events().publish((EVENT_MARKET_SEEDED, market_id), amount);
-        touch(&env);
-        Ok(())
-    }
-
     /// Collects this vault's payout from a settled or cancelled market it is
     /// the `treasury` of, and credits it to `get_balance()` so it can fund the
     /// next market. The market pays only the shares the vault itself holds.
@@ -298,13 +260,6 @@ impl Vault {
         env.events().publish((EVENT_MARKET_REDEEMED, market_id), payout);
         touch(&env);
         Ok(payout)
-    }
-
-    pub fn is_market_seeded(env: Env, market_id: Address) -> bool {
-        env.storage()
-            .persistent()
-            .get(&(STORAGE_KEY_MARKETS, market_id))
-            .unwrap_or(false)
     }
 
     pub fn propose_admin(env: Env, current_admin: Address, new_admin: Address) -> Result<(), Error> {

@@ -98,7 +98,6 @@ per-holder state.
 | `balance`    | `STORAGE_KEY_BALANCE`         | instance | `i128`         | Single vault-wide balance (not per holder); `deposit` adds, `withdraw` subtracts. |
 | `total`      | `STORAGE_KEY_TOTAL_DEPOSITED` | instance | `i128`         | Cumulative total ever deposited; only `deposit` increases it. |
 | `pending`    | `STORAGE_KEY_PENDING_ADMIN`   | instance | `PendingAdmin` | Set by `propose_admin`; removed by `accept_admin` / `cancel_admin_proposal` or on expiry. |
-| `markets`    | `STORAGE_KEY_MARKETS`         | persistent | `bool`       | Keyed by `(markets, market Address)`; set to `true` by `seed_market`, read by `is_market_seeded`. TTL bumped on every write. |
 
 ## polaris-smart-wallet (`contracts/smart-wallet`)
 
