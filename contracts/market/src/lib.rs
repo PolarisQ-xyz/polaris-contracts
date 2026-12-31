@@ -1,4 +1,6 @@
 #![no_std]
+// Tech debt: a few events still use the pre-`#[contractevent]` publish call.
+#![allow(deprecated)]
 
 //! Polaris market contract.
 //!
@@ -77,10 +79,7 @@
 //! reads Reflector's print at the last resolution boundary `<= expiry` (SEP-40
 //! `price(asset, timestamp)`) and enforces the identical bound on it.
 
-use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token, Address, Bytes, Env,
-    Symbol,
-};
+use soroban_sdk::{contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Bytes, Env};
 
 use pyth_lazer_stellar_sdk::PythLazerClient;
 mod events;
@@ -124,6 +123,9 @@ const PRICE_FRESHNESS_WINDOW_SECS: u64 = 300;
 const DAY_SECS: u64 = 86_400;
 const MAX_EXPIRY_HORIZON_SECS: u64 = 2 * 365 * DAY_SECS;
 const MAX_GRACE_PERIOD_SECS: u64 = 30 * DAY_SECS;
+/// How long a pending admin proposal stays acceptable. Mirrors
+/// `polaris-vault`'s `ADMIN_PROPOSAL_TTL_SECS` (#153).
+const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 /// Instance/persistent storage TTL bump (ledgers), applied on every write.
 const BUMP_TO: u32 = 535_680; // ~31 days at 5s/ledger
 const BUMP_THRESHOLD: u32 = 500_000;
@@ -336,7 +338,7 @@ pub enum MarketStatus {
 // verbatim with `polaris-perpetual` and across both the Reflector and
 // RedStone legs, since it means the same thing for all of them.
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
 pub struct Market {
     pub admin: Address,
@@ -553,74 +555,6 @@ fn quote_sell_out(m: &Market, prediction: Prediction, shares_in: i128) -> Result
 // positional tuple (`data_format = "vec"`), so the wire shape is unchanged and
 // still matches the README's "Event schema" table — indexers see no difference.
 
-/// `split, user` -> `(amount, total_supply)`.
-#[contractevent(data_format = "vec")]
-pub struct Split {
-    #[topic]
-    pub user: Address,
-    pub amount: i128,
-    pub total_supply: i128,
-}
-
-/// `merge, user` -> `(amount, total_supply)`.
-#[contractevent(data_format = "vec")]
-pub struct Merge {
-    #[topic]
-    pub user: Address,
-    pub amount: i128,
-    pub total_supply: i128,
-}
-
-/// `buy, user, prediction` -> `(collateral_in, bonus_shares, fee_bps, pool_yes, pool_no, total_supply)`.
-#[contractevent(data_format = "vec")]
-pub struct Buy {
-    #[topic]
-    pub user: Address,
-    #[topic]
-    pub prediction: Prediction,
-    pub collateral_in: i128,
-    pub bonus_shares: i128,
-    pub fee_bps: u32,
-    pub pool_yes: i128,
-    pub pool_no: i128,
-    pub total_supply: i128,
-}
-
-/// `sell, user, prediction` -> `(shares_in, collateral_out, fee_bps, pool_yes, pool_no, total_supply)`.
-#[contractevent(data_format = "vec")]
-pub struct Sell {
-    #[topic]
-    pub user: Address,
-    #[topic]
-    pub prediction: Prediction,
-    pub shares_in: i128,
-    pub collateral_out: i128,
-    pub fee_bps: u32,
-    pub pool_yes: i128,
-    pub pool_no: i128,
-    pub total_supply: i128,
-}
-
-/// `settle` -> `(status, final_price_cents, source, price_ts, treasury, swept_yes, swept_no)`.
-#[contractevent(data_format = "vec")]
-pub struct Settle {
-    pub status: MarketStatus,
-    pub final_cents: i128,
-    pub source: SettlementSource,
-    pub price_ts: u64,
-    pub treasury: Address,
-    pub swept_yes: i128,
-    pub swept_no: i128,
-}
-
-/// `cancel` -> `(treasury, swept_yes, swept_no)`.
-#[contractevent(data_format = "vec")]
-pub struct Cancel {
-    pub treasury: Address,
-    pub swept_yes: i128,
-    pub swept_no: i128,
-}
-
 #[contract]
 pub struct PolarisMarket;
 
@@ -802,7 +736,7 @@ impl PolarisMarket {
             if !(2..=30).contains(&redstone_decimals_at_init) {
                 return Err(Error::RedstoneDecimalsOutOfRange);
             }
-            if redstone_client.lastprice(cfg.asset.clone()).is_none() {
+            if redstone_client.lastprice(&cfg.asset).is_none() {
                 return Err(Error::RedstonePriceUnavailable);
             }
             env.storage().instance().set(
@@ -814,7 +748,7 @@ impl PolarisMarket {
             );
         }
 
-        token::Client::new(&env, &collateral).transfer(&admin, &env.current_contract_address(), &initial_liquidity);
+        token::Client::new(&env, &collateral).transfer(&admin, env.current_contract_address(), &initial_liquidity);
 
         let market = Market {
             admin,
@@ -910,7 +844,27 @@ impl PolarisMarket {
         );
         touch(&env);
         events::Propose {
-            proposed: proposed.clone(),
+            current_admin,
+            proposed,
+            expires_at,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Withdraw a pending proposal before it is accepted. Admin-only.
+    pub fn cancel_admin_proposal(env: Env, current_admin: Address) -> Result<(), Error> {
+        require_admin(&env, &current_admin)?;
+        let pending: PendingAdmin = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdminProposal)
+            .ok_or(Error::NoPendingAdmin)?;
+        env.storage().instance().remove(&DataKey::PendingAdminProposal);
+        touch(&env);
+        events::ProposalCancelled {
+            current_admin,
+            proposed: pending.proposed,
         }
         .publish(&env);
         Ok(())
@@ -1002,7 +956,7 @@ impl PolarisMarket {
             return Err(Error::InvalidAmount);
         }
 
-        token::Client::new(&env, &m.collateral).transfer(&user, &env.current_contract_address(), &amount);
+        token::Client::new(&env, &m.collateral).transfer(&user, env.current_contract_address(), &amount);
         credit(&env, Prediction::Yes, &user, amount);
         credit(&env, Prediction::No, &user, amount);
         m.total_supply += amount;
@@ -1069,7 +1023,7 @@ impl PolarisMarket {
         let (reserve_in, reserve_out) = reserves(&m, unwanted);
         let fee_bps = effective_fee_bps(&m);
 
-        token::Client::new(&env, &m.collateral).transfer(&user, &env.current_contract_address(), &collateral_amount);
+        token::Client::new(&env, &m.collateral).transfer(&user, env.current_contract_address(), &collateral_amount);
         credit(&env, Prediction::Yes, &user, collateral_amount);
         credit(&env, Prediction::No, &user, collateral_amount);
         m.total_supply += collateral_amount;
@@ -1200,6 +1154,7 @@ impl PolarisMarket {
         }
         debit(&env, prediction, &from, amount)?;
         credit(&env, prediction, &to, amount);
+        touch(&env);
         events::Xfer {
             from,
             to,
@@ -1417,6 +1372,10 @@ impl PolarisMarket {
             status: m.status,
             final_cents,
             source,
+            price_ts,
+            treasury: m.treasury.clone(),
+            swept_yes,
+            swept_no,
         }
         .publish(env);
     }

@@ -1,4 +1,6 @@
 #![no_std]
+// Tech debt: a few events still use the pre-`#[contractevent]` publish call.
+#![allow(deprecated)]
 
 //! Polaris perpetual market contract.
 //!
@@ -682,7 +684,7 @@ impl PolarisPerpetual {
             );
         }
 
-        token::Client::new(&env, &collateral).transfer(&admin, &env.current_contract_address(), &initial_liquidity);
+        token::Client::new(&env, &collateral).transfer(&admin, env.current_contract_address(), &initial_liquidity);
 
         let market = Perpetual {
             admin,
@@ -831,7 +833,7 @@ impl PolarisPerpetual {
             return Err(Error::InvalidAmount);
         }
 
-        token::Client::new(&env, &m.collateral).transfer(&user, &env.current_contract_address(), &amount);
+        token::Client::new(&env, &m.collateral).transfer(&user, env.current_contract_address(), &amount);
         credit(&env, Prediction::Yes, &user, amount);
         credit(&env, Prediction::No, &user, amount);
         m.total_supply += amount;
@@ -906,7 +908,7 @@ impl PolarisPerpetual {
             return Err(Error::SlippageExceeded);
         }
 
-        token::Client::new(&env, &m.collateral).transfer(&user, &env.current_contract_address(), &collateral_amount);
+        token::Client::new(&env, &m.collateral).transfer(&user, env.current_contract_address(), &collateral_amount);
         credit(&env, Prediction::Yes, &user, collateral_amount);
         credit(&env, Prediction::No, &user, collateral_amount);
         m.total_supply += collateral_amount;

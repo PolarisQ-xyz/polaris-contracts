@@ -7,8 +7,8 @@
 
 extern crate std;
 
-use soroban_sdk::testutils::{Address as _, Ledger as _};
-use soroban_sdk::{token, Address, Env};
+use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
+use soroban_sdk::{token, xdr, Address, Env, TryFromVal, Val, Vec};
 
 /// The mock oracle contracts, re-exported so tests have one import path.
 pub use polaris_mock_lazer as mock_lazer;
@@ -37,7 +37,9 @@ pub fn register_lazer(env: &Env) -> Address {
 /// switching `env` to testnet.
 pub fn register_sep40(env: &Env) -> Address {
     use_testnet(env);
-    let id = env.register(mock_sep40::MockSep40, ());
+    // The mock's setters are admin-only; tests drive them with mocked auth.
+    env.mock_all_auths();
+    let id = env.register(mock_sep40::MockSep40, (Address::generate(env),));
     mock_sep40::MockSep40Client::new(env, &id).set_decimals(&SEP40_DECIMALS);
     id
 }
@@ -90,6 +92,27 @@ pub fn fund(env: &Env, admin: &Address, to: &Address, amount: i128) -> Address {
     let token_id = sac.address();
     mint(env, &token_id, to, amount);
     token_id
+}
+
+/// Events published by the last contract call, oldest first, as
+/// `(contract, topics, data)`.
+pub fn events(env: &Env) -> std::vec::Vec<(Address, Vec<Val>, Val)> {
+    let val = |v: &xdr::ScVal| Val::try_from_val(env, v).expect("event value");
+    env.events()
+        .all()
+        .events()
+        .iter()
+        .map(|event| {
+            let xdr::ContractEventBody::V0(body) = &event.body;
+            let mut topics = Vec::new(env);
+            for topic in body.topics.iter() {
+                topics.push_back(val(topic));
+            }
+            let id = event.contract_id.clone().expect("contract event");
+            let contract = Address::try_from_val(env, &xdr::ScAddress::Contract(id)).expect("contract address");
+            (contract, topics, val(&body.data))
+        })
+        .collect()
 }
 
 /// Mint `amount` of an existing Stellar asset contract's token to `to`.

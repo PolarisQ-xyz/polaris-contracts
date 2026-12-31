@@ -1,10 +1,14 @@
 #![cfg(test)]
+// `10_000_00000000` reads as dollars, then the feed's 8 decimals.
+#![allow(clippy::inconsistent_digit_grouping)]
 extern crate std;
 
 use super::*;
-use polaris_test_utils::{build_payload, build_payload_with_feed_ts, mock_sep40, register_lazer, register_sep40};
-use soroban_sdk::testutils::{Address as _, Ledger};
-use soroban_sdk::{symbol_short, token, Address, Env, Symbol};
+use polaris_test_utils::{
+    build_payload, build_payload_with_feed_ts, events, mock_sep40, register_lazer, register_sep40,
+};
+use soroban_sdk::testutils::{storage::Instance as _, Address as _, Ledger};
+use soroban_sdk::{symbol_short, token, Address, Env, IntoVal, Symbol};
 
 const FEED_ID: u32 = 100; // XLM/USD, testnet placeholder
 const DAY: u64 = 86_400;
@@ -26,6 +30,14 @@ pub(crate) struct Harness {
     treasury: Address,
     expiry: u64,
     grace: u64,
+}
+
+/// The name of the function an authorization covers.
+fn called(auth: &soroban_sdk::testutils::AuthorizedInvocation) -> Symbol {
+    match &auth.function {
+        soroban_sdk::testutils::AuthorizedFunction::Contract((_, name, _)) => name.clone(),
+        other => panic!("not a contract call: {other:?}"),
+    }
 }
 
 fn default_reflector_config(env: &Env, reflector_id: &Address) -> OracleFeedConfig {
@@ -256,6 +268,11 @@ fn init_rejects_bad_params() {
     let lazer_id = register_lazer(&env);
     let reflector_id = register_sep40(&env);
     let reflector_config = default_reflector_config(&env, &reflector_id);
+    mock_sep40::MockSep40Client::new(&env, &reflector_id).set_price(
+        &reflector_config.asset,
+        &(1_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
+        &env.ledger().timestamp(),
+    );
     let expiry = env.ledger().timestamp() + DAY;
 
     let bad_strike = env.register(PolarisMarket, ());
@@ -665,9 +682,9 @@ fn init_returns_the_first_failing_oracle_check_in_documented_order() {
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token_id = sac.address();
     token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000_000);
-    let lazer_id = env.register(mock_lazer::MockLazer, ());
-    let reflector_id = env.register(mock_sep40::MockSep40, ());
-    let redstone_id = env.register(mock_sep40::MockSep40, ());
+    let lazer_id = register_lazer(&env);
+    let reflector_id = register_sep40(&env);
+    let redstone_id = register_sep40(&env);
     let expiry = env.ledger().timestamp() + DAY;
     let price = 1_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2);
     let ts = env.ledger().timestamp();
@@ -961,7 +978,7 @@ fn split_requires_exactly_the_users_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, user);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("split"));
+    assert_eq!(called(&auths[0].1), symbol_short!("split"));
 }
 
 #[test]
@@ -976,7 +993,7 @@ fn merge_requires_exactly_the_users_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, user);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("merge"));
+    assert_eq!(called(&auths[0].1), symbol_short!("merge"));
 }
 
 #[test]
@@ -990,7 +1007,7 @@ fn buy_requires_exactly_the_users_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, user);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("buy"));
+    assert_eq!(called(&auths[0].1), symbol_short!("buy"));
 }
 
 #[test]
@@ -1005,7 +1022,7 @@ fn sell_requires_exactly_the_users_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, user);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("sell"));
+    assert_eq!(called(&auths[0].1), symbol_short!("sell"));
 }
 
 #[test]
@@ -1021,7 +1038,7 @@ fn transfer_requires_exactly_the_senders_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, from);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("transfer"));
+    assert_eq!(called(&auths[0].1), symbol_short!("transfer"));
 }
 
 #[test]
@@ -1038,7 +1055,7 @@ fn redeem_requires_exactly_the_users_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, user);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("redeem"));
+    assert_eq!(called(&auths[0].1), symbol_short!("redeem"));
 }
 
 #[test]
@@ -1051,7 +1068,7 @@ fn unpause_requires_exactly_the_admins_auth() {
     let auths = h.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, h.admin);
-    assert_eq!(auths[0].1.fn_name, symbol_short!("unpause"));
+    assert_eq!(called(&auths[0].1), symbol_short!("unpause"));
 }
 
 #[test]
@@ -1175,7 +1192,7 @@ fn sell_return_equals_collateral_received() {
     let balance_after = token.balance(&user);
 
     assert_eq!(returned, balance_after - balance_before);
-    assert_eq!(returned, yes_before - yes_after);
+    assert_eq!(shares, yes_before - yes_after);
     assert_solvent(&h);
 }
 
@@ -1336,7 +1353,7 @@ fn transfer_bumps_the_instance_ttl() {
     h.env.ledger().set_sequence_number(start + BUMP_TO - 1_000);
     client.transfer(&alice, &bob, &Prediction::Yes, &400);
 
-    let ttl = h.env.storage().instance().get_ttl();
+    let ttl = h.env.as_contract(&h.market_id, || h.env.storage().instance().get_ttl());
     assert!(ttl >= BUMP_THRESHOLD, "transfer must bump the instance TTL, got {ttl}");
 }
 
@@ -1346,12 +1363,7 @@ fn transfer_bumps_the_instance_ttl() {
 fn settle_before_expiry_rejected() {
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
-    let payload = build_payload(
-        FEED_ID,
-        60_000_00000000,
-        -8,
-        h.env.ledger().timestamp() as u64 * 1_000_000,
-    );
+    let payload = build_payload(FEED_ID, 60_000_00000000, -8, h.env.ledger().timestamp() * 1_000_000);
     let bytes = Bytes::from_slice(&h.env, &payload);
     let res = client.try_settle(&bytes);
     assert_eq!(res, Err(Ok(Error::ExpiryNotReached)));
@@ -1537,28 +1549,51 @@ where
     T: IntoVal<Env, soroban_sdk::Vec<soroban_sdk::Val>>,
     D: IntoVal<Env, soroban_sdk::Val>,
 {
-    use soroban_sdk::testutils::Events as _;
-    use soroban_sdk::TryFromVal;
-    let all = h.env.events().all();
-    let (_, last_topics, last_data) = all.last().expect("no events emitted");
-    let want_topics = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &topics.into_val(&h.env)).unwrap();
-    let want_data = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &data.into_val(&h.env)).unwrap();
+    assert_event(events(&h.env).pop(), h, topics, data);
+}
+
+/// For events captured before a later call (a getter replaces the log).
+fn assert_event<T, D>(
+    event: Option<(Address, soroban_sdk::Vec<soroban_sdk::Val>, soroban_sdk::Val)>,
+    h: &Harness,
+    topics: T,
+    data: D,
+) where
+    T: IntoVal<Env, soroban_sdk::Vec<soroban_sdk::Val>>,
+    D: IntoVal<Env, soroban_sdk::Val>,
+{
+    use soroban_sdk::{xdr::ScVal, TryFromVal};
+    let (_, last_topics, last_data) = event.expect("no events emitted");
+    let xdr = |v: soroban_sdk::Val| ScVal::try_from_val(&h.env, &v).unwrap();
+    let want_topics = topics.into_val(&h.env);
     assert_eq!(
-        soroban_sdk::xdr::ScVal::try_from_val(&h.env, &last_topics).unwrap(),
-        want_topics,
+        xdr(last_topics.to_val()),
+        xdr(want_topics.to_val()),
         "event topics mismatch"
     );
-    assert_eq!(
-        soroban_sdk::xdr::ScVal::try_from_val(&h.env, &last_data).unwrap(),
-        want_data,
-        "event data mismatch"
-    );
+    assert_eq!(xdr(last_data), xdr(data.into_val(&h.env)), "event data mismatch");
 }
 
 #[test]
-fn init_emits_strike_and_expiry() {
+fn init_emits_every_market_parameter() {
     let h = setup(1_000_000, 10_000);
-    assert_last_event(&h, (symbol_short!("init"),), (1_000_000i128, h.expiry));
+    // Everything an indexer needs, so it never has to call `get_market`.
+    assert_last_event(
+        &h,
+        (symbol_short!("init"),),
+        (
+            1_000_000i128,
+            h.expiry,
+            h.grace,
+            FEED_ID,
+            100u32,
+            20u32,
+            10_000i128,
+            h.admin.clone(),
+            h.treasury.clone(),
+            h.token_id.clone(),
+        ),
+    );
 }
 
 #[test]
@@ -1579,10 +1614,10 @@ fn split_and_merge_emit_events() {
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
 
     client.split(&user, &2_000);
-    assert_last_event(&h, (symbol_short!("split"), user.clone()), 2_000i128);
+    assert_last_event(&h, (symbol_short!("split"), user.clone()), (2_000i128, 12_000i128));
 
     client.merge(&user, &2_000);
-    assert_last_event(&h, (symbol_short!("merge"), user.clone()), 2_000i128);
+    assert_last_event(&h, (symbol_short!("merge"), user.clone()), (2_000i128, 10_000i128));
 }
 
 #[test]
@@ -1593,10 +1628,20 @@ fn buy_emits_collateral_and_shares_out() {
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
 
     let total_yes = client.buy(&user, &Prediction::Yes, &1_000, &0);
-    assert_last_event(
+    let emitted = events(&h.env).pop();
+    let m = client.get_market();
+    assert_event(
+        emitted,
         &h,
         (symbol_short!("buy"), user.clone(), Prediction::Yes),
-        (1_000i128, total_yes - 1_000),
+        (
+            1_000i128,
+            total_yes - 1_000,
+            100u32,
+            m.pool_yes,
+            m.pool_no,
+            m.total_supply,
+        ),
     );
 }
 
@@ -1608,11 +1653,15 @@ fn sell_emits_shares_in_and_collateral_out() {
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
 
     let shares = client.buy(&user, &Prediction::Yes, &1_000, &0);
+    let fee = client.get_fee();
     let collateral_back = client.sell(&user, &Prediction::Yes, &shares, &0);
-    assert_last_event(
+    let emitted = events(&h.env).pop();
+    let m = client.get_market();
+    assert_event(
+        emitted,
         &h,
         (symbol_short!("sell"), user.clone(), Prediction::Yes),
-        (shares, collateral_back),
+        (shares, collateral_back, fee, m.pool_yes, m.pool_no, m.total_supply),
     );
 }
 
@@ -1684,7 +1733,11 @@ fn redeem_emits_payout() {
     h.env.ledger().set_timestamp(h.expiry + h.grace + 1);
     client.cancel();
     let payout = client.redeem(&user);
-    assert_last_event(&h, (symbol_short!("redeem"), user.clone()), payout);
+    assert_last_event(
+        &h,
+        (symbol_short!("redeem"), user.clone()),
+        (payout, 1_000i128, 1_000i128, 10_000i128),
+    );
 }
 
 // ---------- on-chain Reflector cross-check ----------
@@ -1698,6 +1751,7 @@ fn settle_rejects_when_reflector_has_no_price_yet() {
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     h.env.ledger().set_timestamp(h.expiry);
+    mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id).set_none();
     let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.expiry * 1_000_000);
     let bytes = Bytes::from_slice(&h.env, &payload);
     let res = client.try_settle(&bytes);
@@ -1896,12 +1950,7 @@ fn preview_settlement_via_reflector_matches_settle_via_reflector() {
 fn preview_settlement_reports_why_it_cannot_resolve_yet() {
     let h = setup(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
-    let payload = build_payload(
-        FEED_ID,
-        10_000_00000000,
-        -8,
-        h.env.ledger().timestamp() as u64 * 1_000_000,
-    );
+    let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.env.ledger().timestamp() * 1_000_000);
     let bytes = Bytes::from_slice(&h.env, &payload);
 
     // Before expiry, the same error settle() would return.
@@ -1923,7 +1972,6 @@ fn preview_settlement_reports_why_it_cannot_resolve_yet() {
 /// indexer can tell the two settlement paths apart from the event alone.
 #[test]
 fn settle_event_records_settlement_source() {
-    use soroban_sdk::testutils::Events as _;
     use soroban_sdk::TryFromVal;
 
     let h = setup(1_000_000, 10_000);
@@ -1937,8 +1985,7 @@ fn settle_event_records_settlement_source() {
     let pre = client.get_market(); // pools are zeroed by settlement, so capture the sweep first
     client.settle(&bytes);
 
-    let events = h.env.events().all();
-    let (_, _, data) = events.last().unwrap();
+    let (_, _, data) = events(&h.env).pop().unwrap();
     let (status, cents, source, price_ts, treasury, swept_yes, swept_no) =
         <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(&h.env, &data).unwrap();
     assert_eq!(status, MarketStatus::ResolvedYes);
@@ -1957,8 +2004,7 @@ fn settle_event_records_settlement_source() {
     let pre2 = client2.get_market();
     client2.settle_via_reflector();
 
-    let events2 = h2.env.events().all();
-    let (_, _, data2) = events2.last().unwrap();
+    let (_, _, data2) = events(&h2.env).pop().unwrap();
     let (status2, cents2, source2, price_ts2, treasury2, swept_yes2, swept_no2) =
         <(MarketStatus, i128, SettlementSource, u64, Address, i128, i128)>::try_from_val(&h2.env, &data2).unwrap();
     assert_eq!(status2, MarketStatus::ResolvedYes);
@@ -1967,7 +2013,7 @@ fn settle_event_records_settlement_source() {
     assert_eq!(treasury2, pre2.treasury);
     assert_eq!(swept_yes2, pre2.pool_yes);
     assert_eq!(swept_no2, pre2.pool_no);
-    assert_eq!(price_ts2, h2.expiry); // the Reflector print's timestamp (mock sets it to ledger time)
+    assert_eq!(price_ts2, last_reflector_boundary(&h2)); // the print the market closed on
     assert_ne!(source, source2);
 }
 
@@ -2290,13 +2336,14 @@ fn settle_rejects_on_redstone_divergence_even_when_reflector_agrees() {
 
 #[test]
 fn settle_rejects_when_redstone_has_no_price_yet() {
-    let (h, _redstone_id) = setup_with_redstone(1_000_000, 10_000);
+    let (h, redstone_id) = setup_with_redstone(1_000_000, 10_000);
     let client = PolarisMarketClient::new(&h.env, &h.market_id);
     h.env.ledger().set_timestamp(h.expiry);
+    mock_sep40::MockSep40Client::new(&h.env, &redstone_id).set_none();
     let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.expiry * 1_000_000);
     let bytes = Bytes::from_slice(&h.env, &payload);
 
-    set_reflector_price_cents(&h, 1_000_000); // Reflector agrees; RedStone never set
+    set_reflector_price_cents(&h, 1_000_000); // Reflector agrees; RedStone has none
     let res = client.try_settle(&bytes);
     assert_eq!(res, Err(Ok(Error::RedstonePriceUnavailable)));
 }
@@ -2373,13 +2420,6 @@ fn cancel_before_grace_elapsed_rejected() {
 /// A Lazer payload + agreeing Reflector price that `settle` accepts at
 /// `expiry + grace_period` (feed timestamp == expiry, inside the freshness
 /// window, price above strike so YES wins).
-fn settle_at_boundary(h: &Harness, client: &PolarisMarketClient) {
-    let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.expiry * 1_000_000);
-    let bytes = Bytes::from_slice(&h.env, &payload);
-    set_reflector_price_cents(h, 1_000_000); // agrees with Lazer's $10,000.00
-    client.settle(&bytes);
-}
-
 #[test]
 fn cancel_succeeds_at_exact_expiry_plus_grace_boundary() {
     let h = setup(1_000_000, 10_000);
@@ -2406,7 +2446,13 @@ fn settle_first_at_boundary_then_cancel_is_already_finalized() {
     let shares = client.buy(&user, &Prediction::Yes, &1_000, &0);
 
     h.env.ledger().set_timestamp(h.expiry + h.grace);
-    settle_at_boundary(&h, &client);
+    // Lazer's price is still the one at expiry; the Reflector check reads the
+    // latest print, which this late is a fresh one.
+    let payload = build_payload(FEED_ID, 10_000_00000000, -8, h.expiry * 1_000_000);
+    let asset = default_reflector_config(&h.env, &h.reflector_id).asset;
+    let price = 1_000_000 * 10i128.pow(REFLECTOR_DECIMALS - 2);
+    mock_sep40::MockSep40Client::new(&h.env, &h.reflector_id).set_price(&asset, &price, &h.env.ledger().timestamp());
+    client.settle(&Bytes::from_slice(&h.env, &payload));
     assert_eq!(client.get_market().status, MarketStatus::ResolvedYes);
 
     let res = client.try_cancel();
@@ -2540,9 +2586,14 @@ fn init_enforces_expiry_horizon_and_grace_period_product_limits() {
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token_id = sac.address();
     token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000_000);
-    let lazer_id = env.register(mock_lazer::MockLazer, ());
-    let reflector_id = env.register(mock_sep40::MockSep40, ());
+    let lazer_id = register_lazer(&env);
+    let reflector_id = register_sep40(&env);
     let reflector_config = default_reflector_config(&env, &reflector_id);
+    mock_sep40::MockSep40Client::new(&env, &reflector_id).set_price(
+        &reflector_config.asset,
+        &(1_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
+        &env.ledger().timestamp(),
+    );
     let fresh = || PolarisMarketClient::new(&env, &env.register(PolarisMarket, ()));
     let init = |c: &PolarisMarketClient, expiry: u64, grace: u64| {
         c.try_initialize(
@@ -2601,6 +2652,12 @@ fn cancel_works_at_maximum_allowed_expiry_and_grace() {
     token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000_000);
     let lazer_id = register_lazer(&env);
     let reflector_id = register_sep40(&env);
+    let reflector_config = default_reflector_config(&env, &reflector_id);
+    mock_sep40::MockSep40Client::new(&env, &reflector_id).set_price(
+        &reflector_config.asset,
+        &(1_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2)),
+        &env.ledger().timestamp(),
+    );
     let market_id = env.register(PolarisMarket, ());
     let client = PolarisMarketClient::new(&env, &market_id);
 
@@ -2618,7 +2675,7 @@ fn cancel_works_at_maximum_allowed_expiry_and_grace() {
         &20u32,
         &treasury,
         &1_000i128,
-        &default_reflector_config(&env, &reflector_id),
+        &reflector_config,
         &None,
     );
 
@@ -2696,7 +2753,7 @@ fn fee_starts_at_base_and_decays_toward_min_as_volume_grows() {
     // drops below min_fee_bps.
     client.split(&user, &950_000); // total_supply: 50_000 -> 1_000_000 (100x seed)
     let fee_at_100x = client.get_fee();
-    assert!(fee_at_100x < 36 && fee_at_100x >= 20, "got {fee_at_100x}");
+    assert!((20..36).contains(&fee_at_100x), "got {fee_at_100x}");
 
     assert_solvent(&h);
 }
@@ -2737,7 +2794,7 @@ fn flat_fee_curve_keeps_fee_constant_across_volume_growth() {
 }
 
 #[test]
-fn zero_fee_config_charges_nothing_and_round_trip_loses_only_slippage() {
+fn zero_fee_config_charges_nothing_and_round_trip_returns_the_stake() {
     // base == 0 forces min == 0: the all-zero arm of the curve, and
     // apply_fee(amount, 0) must be a true no-op.
     let h = setup_with_fees(1_000_000, 10_000, 0, 0);
@@ -2754,12 +2811,12 @@ fn zero_fee_config_charges_nothing_and_round_trip_loses_only_slippage() {
     let back = client.sell(&user, &Prediction::Yes, &shares, &0);
     let after = token::Client::new(&h.env, &h.token_id).balance(&user);
 
-    // Round trip is a loss (CPMM slippage) but never a fee: with zero fee the
-    // pool's k is unchanged by the pair of trades, so the loss is bounded by
-    // slippage alone and strictly less than any 1-bps fee would cost.
-    assert!(back < 1_000, "round trip must lose slippage, got {back}");
+    // With no fee a round trip gives back the stake, within one unit. The unit
+    // can fall in the trader's favour, because `cpmm_out` floors the reserve it
+    // leaves behind. A network fee costs far more, and any real fee swamps it;
+    // the market stays fully backed either way.
+    assert!((999..=1_001).contains(&back), "got {back}");
     assert_eq!(after, before - 1_000 + back);
-    assert!(1_000 - back < 100, "loss must be slippage-only, got {}", 1_000 - back);
 
     assert_solvent(&h);
 }
@@ -2987,8 +3044,10 @@ fn resolved_redeem_stays_solvent_for_every_holder(resolve_yes: bool) {
     let supply_at_resolution = m.total_supply;
     let mut paid = 0i128;
     for holder in holders.iter() {
+        let (yes, no) = client.get_position(holder);
         let payout = client.redeem(holder);
-        assert!(payout > 0, "every holder with shares must be paid");
+        // One unit per winning share; a holder of only losing shares gets 0.
+        assert_eq!(payout, if resolve_yes { yes } else { no });
         paid += payout;
         assert_solvent(&h);
     }
@@ -3272,7 +3331,7 @@ fn an_expired_open_market_and_a_settled_one_report_different_errors() {
     fund(&h, &user, 5_000);
     client.buy(&user, &Prediction::Yes, &1_000, &0);
 
-    // Past expiry, not yet settled: trading is over, but split/merge are not.
+    // Past expiry, not yet settled: trading, split and merge are all over (#7).
     h.env.ledger().set_timestamp(h.expiry);
     assert_eq!(
         client.try_buy(&user, &Prediction::Yes, &100, &0),
@@ -3282,8 +3341,14 @@ fn an_expired_open_market_and_a_settled_one_report_different_errors() {
         client.try_sell(&user, &Prediction::Yes, &100, &0),
         Err(Ok(Error::MarketExpiredAwaitingSettlement))
     );
-    client.split(&user, &100);
-    client.merge(&user, &100);
+    assert_eq!(
+        client.try_split(&user, &100),
+        Err(Ok(Error::MarketExpiredAwaitingSettlement))
+    );
+    assert_eq!(
+        client.try_merge(&user, &100),
+        Err(Ok(Error::MarketExpiredAwaitingSettlement))
+    );
 
     // Settled: now everything but redeem/transfer reports the other code.
     set_reflector_price_cents(&h, 1_000_000);
@@ -3385,3 +3450,6 @@ fn expired_proposal_can_be_replaced_by_a_fresh_one() {
     client.accept_admin(&fresh);
     assert_eq!(client.get_admin(), fresh);
 }
+
+mod test_freezyyy_expiry_gate;
+mod test_freezyyy_redeem_dust;

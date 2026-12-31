@@ -2,8 +2,9 @@
 extern crate std;
 
 use super::*;
-use soroban_sdk::testutils::{Address as _, Events as _, Ledger, MockAuth, MockAuthInvoke};
-use soroban_sdk::{token, Address, Env, IntoVal, TryFromVal};
+use polaris_test_utils::{events, mock_sep40, register_lazer, register_sep40};
+use soroban_sdk::testutils::{storage::Instance as _, Address as _, Ledger, MockAuth, MockAuthInvoke};
+use soroban_sdk::{token, Address, Env, IntoVal};
 
 /// Same wire-format encoder as `polaris-market/src/test.rs` — duplicated
 /// deliberately, not extracted: this is test-only scaffolding for a mock
@@ -181,14 +182,11 @@ fn set_redstone_price_cents(h: &Harness, cents: i128) {
     client.set_price(&asset, &price, &h.env.ledger().timestamp());
 }
 
-fn assert_solvent(h: &Harness) {
+pub(crate) fn assert_solvent(h: &Harness) {
     let client = PolarisPerpetualClient::new(&h.env, &h.market_id);
     let m = client.get_market();
     let bal = token::Client::new(&h.env, &h.token_id).balance(&h.market_id);
-    assert_eq!(
-        bal, m.total_supply as i128,
-        "collateral balance must always equal total_supply"
-    );
+    assert_eq!(bal, m.total_supply, "collateral balance must always equal total_supply");
 }
 
 // ---------- initialize ----------
@@ -247,6 +245,14 @@ fn init_rejects_an_oversize_staleness_window_on_either_leg() {
         "a Reflector staleness window above MAX_STALENESS_SECS must be rejected"
     );
 
+    // The Reflector leg must answer for `initialize` to reach the RedStone one.
+    let oracle = default_price_oracle(&env, &lazer_id, &reflector_id, &redstone_id);
+    let price = 1_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2);
+    mock_sep40::MockSep40Client::new(&env, &reflector_id).set_price(
+        &oracle.reflector.asset,
+        &price,
+        &env.ledger().timestamp(),
+    );
     let mut wide_redstone = default_price_oracle(&env, &lazer_id, &reflector_id, &redstone_id);
     wide_redstone.redstone.max_staleness_secs = u64::MAX;
     let market_id = env.register(PolarisPerpetual, ());
@@ -299,9 +305,9 @@ fn init_returns_the_first_failing_oracle_check_in_documented_order() {
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token_id = sac.address();
     token::StellarAssetClient::new(&env, &token_id).mint(&admin, &1_000_000);
-    let lazer_id = env.register(mock_lazer::MockLazer, ());
-    let reflector_id = env.register(mock_sep40::MockSep40, ());
-    let redstone_id = env.register(mock_sep40::MockSep40, ());
+    let lazer_id = register_lazer(&env);
+    let reflector_id = register_sep40(&env);
+    let redstone_id = register_sep40(&env);
     let price = 1_000i128 * 10i128.pow(REFLECTOR_DECIMALS - 2);
     let ts = env.ledger().timestamp();
     let oracle = default_price_oracle(&env, &lazer_id, &reflector_id, &redstone_id);
@@ -389,7 +395,7 @@ fn transfer_bumps_the_instance_ttl() {
     h.env.ledger().set_sequence_number(start + BUMP_TO - 1_000);
     client.transfer(&alice, &bob, &Prediction::Yes, &400);
 
-    let ttl = h.env.storage().instance().get_ttl();
+    let ttl = h.env.as_contract(&h.market_id, || h.env.storage().instance().get_ttl());
     assert!(ttl >= BUMP_THRESHOLD, "transfer must bump the instance TTL, got {ttl}");
 }
 
@@ -438,7 +444,7 @@ fn buy_then_sell_returns_close_to_original_minus_fees() {
     fund(&h, &user, 1_000);
 
     let start = token::Client::new(&h.env, &h.token_id).balance(&user);
-    client.buy(&user, &Prediction::Yes, &100i128, &1_000i128);
+    client.buy(&user, &Prediction::Yes, &100i128, &0i128);
     let yes = client.get_position(&user).0;
     assert!(yes > 0);
 
@@ -463,13 +469,13 @@ fn fee_never_exceeds_base_even_if_total_supply_dips_back_toward_seed() {
     fund(&h, &user, 10_000);
 
     // Grow the pool, then shrink it back toward the seed size.
-    client.buy(&user, &Prediction::Yes, &5_000i128, &10_000i128);
+    client.buy(&user, &Prediction::Yes, &5_000i128, &0i128);
     let yes = client.get_position(&user).0;
     client.sell(&user, &Prediction::Yes, &yes, &0i128);
 
     // A subsequent trade's fee must still be bounded by the base fee.
     let before = token::Client::new(&h.env, &h.token_id).balance(&user);
-    client.buy(&user, &Prediction::No, &100i128, &1_000i128);
+    client.buy(&user, &Prediction::No, &100i128, &0i128);
     let after = token::Client::new(&h.env, &h.token_id).balance(&user);
     let spent = before - after;
     assert!(spent >= 100, "must spend at least the requested amount");
@@ -485,7 +491,7 @@ fn normal_sized_trades_are_unaffected_by_the_pool_depth_guard() {
     fund(&h, &user, 1_000);
 
     // A normal-sized buy and sell should both succeed.
-    client.buy(&user, &Prediction::Yes, &100i128, &1_000i128);
+    client.buy(&user, &Prediction::Yes, &100i128, &0i128);
     let yes = client.get_position(&user).0;
     assert!(yes > 0);
     client.sell(&user, &Prediction::Yes, &yes, &0i128);
@@ -551,12 +557,13 @@ fn zero_fee_config_charges_nothing_and_round_trip_loses_only_slippage() {
     let back = client.sell(&user, &Prediction::Yes, &shares, &0);
     let after = token::Client::new(&h.env, &h.token_id).balance(&user);
 
-    // Round trip is a loss (CPMM slippage) but never a fee: with zero fee the
-    // pool's k is unchanged by the pair of trades, so the loss is bounded by
-    // slippage alone and strictly less than any 1-bps fee would cost.
-    assert!(back < 1_000, "round trip must lose slippage, got {back}");
+    // With no fee, only integer rounding separates the two amounts, and it can
+    // go either way by one unit. Every nonzero fee is larger than that.
+    assert!(
+        (back - 1_000).abs() <= 1,
+        "round trip must be free to within rounding, got {back}"
+    );
     assert_eq!(after, before - 1_000 + back);
-    assert!(1_000 - back < 100, "loss must be slippage-only, got {}", 1_000 - back);
 
     assert_solvent(&h);
 }
@@ -650,20 +657,16 @@ where
     T: IntoVal<Env, soroban_sdk::Vec<soroban_sdk::Val>>,
     D: IntoVal<Env, soroban_sdk::Val>,
 {
-    let all = h.env.events().all();
-    let (_, last_topics, last_data) = all.last().expect("no events emitted");
-    let want_topics = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &topics.into_val(&h.env)).unwrap();
-    let want_data = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &data.into_val(&h.env)).unwrap();
+    use soroban_sdk::{xdr::ScVal, TryFromVal};
+    let (_, last_topics, last_data) = events(&h.env).pop().expect("no events emitted");
+    let xdr = |v: soroban_sdk::Val| ScVal::try_from_val(&h.env, &v).unwrap();
+    let want_topics = topics.into_val(&h.env);
     assert_eq!(
-        soroban_sdk::xdr::ScVal::try_from_val(&h.env, &last_topics).unwrap(),
-        want_topics,
+        xdr(last_topics.to_val()),
+        xdr(want_topics.to_val()),
         "event topics mismatch"
     );
-    assert_eq!(
-        soroban_sdk::xdr::ScVal::try_from_val(&h.env, &last_data).unwrap(),
-        want_data,
-        "event data mismatch"
-    );
+    assert_eq!(xdr(last_data), xdr(data.into_val(&h.env)), "event data mismatch");
 }
 
 #[test]
@@ -817,14 +820,10 @@ fn lazer_print_future_bound_matches_sep40_skew() {
 // ---------- init event carries the oracle wiring ----------
 
 fn init_event_oracle_fields(h: &Harness) -> (Option<u32>, Option<Address>) {
-    use soroban_sdk::testutils::Events as _;
     use soroban_sdk::{IntoVal, TryFromVal, Val};
     let init = symbol_short!("init");
-    let (_, _, data) = h
-        .env
-        .events()
-        .all()
-        .iter()
+    let (_, _, data) = events(&h.env)
+        .into_iter()
         .find(|(contract, topics, _)| {
             *contract == h.market_id
                 && topics

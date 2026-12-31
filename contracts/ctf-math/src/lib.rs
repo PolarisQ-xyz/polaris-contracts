@@ -67,11 +67,6 @@ pub fn cpmm_out(reserve_in: i128, reserve_out: i128, effective_in: i128) -> i128
     reserve_out - new_reserve_out
 }
 
-/// Largest number of seconds an oracle print may be dated ahead of ledger
-/// time. Shared by the SEP-40 legs and `polaris-perpetual`'s Lazer
-/// checkpoint bound, so every leg follows one skew rule.
-pub const MAX_FUTURE_SKEW_SECS: u64 = 60;
-
 /// `get_pool_growth()`'s answer to "how much of the AMM pool is fee yield,
 /// and how much is the seed plus price movement?" (#31). Every field is
 /// derived from the contract's existing `pool_yes`/`pool_no`/`initial_liquidity`
@@ -435,6 +430,8 @@ pub enum OracleCheckError {
 /// clock, which can legitimately run slightly ahead of the ledger's; 60s is
 /// comfortably above that skew while still bounding how long a future-dated
 /// price could otherwise stay "fresh" (see `OracleCheckError::FutureDated`).
+/// Shared with `polaris-perpetual`'s Lazer checkpoint bound, so every leg
+/// follows one skew rule.
 pub const MAX_FUTURE_SKEW_SECS: u64 = 60;
 
 /// Divergence between two prices in basis points of the lower one, floored —
@@ -636,8 +633,8 @@ mod pool_growth_tests {
     #[test]
     fn product_near_i128_max_does_not_overflow() {
         // `pool_yes * pool_no` fits in i128, but `2 * product` would not.
-        let a: i128 = 1 << 62;
-        let b: i128 = (1 << 63) - 1;
+        let a: i128 = 1 << 63;
+        let b: i128 = 1 << 63;
         assert!(a.checked_mul(b).unwrap().checked_mul(2).is_none());
         let g = pool_growth(a, b, 1);
         assert!(g.pool_value > 0);
