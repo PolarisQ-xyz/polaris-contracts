@@ -39,8 +39,13 @@ use soroban_sdk::{contract, contractimpl, symbol_short, Address, Env, Map, Symbo
 
 const ADMIN_KEY: Symbol = symbol_short!("admin");
 const PRICES_KEY: Symbol = symbol_short!("px");
-/// Every print ever set, by `(asset, timestamp)`, for `price`.
+/// Each past print, for `price`: its own temporary entry, keyed by
+/// `(HISTORY_KEY, epoch, asset, timestamp)`, so old ones expire by themselves.
 const HISTORY_KEY: Symbol = symbol_short!("hist");
+/// Bumped by `set_none`, which makes every earlier print unreachable.
+const EPOCH_KEY: Symbol = symbol_short!("epoch");
+/// About a day at 5s per ledger, like the real feed's own retention.
+const HISTORY_TTL: u32 = 17_280;
 const DECIMALS_KEY: Symbol = symbol_short!("dec");
 const RESOLUTION_KEY: Symbol = symbol_short!("res");
 
@@ -115,9 +120,9 @@ impl MockRedstone {
         let mut prices = Self::prices(&env);
         prices.set(asset.clone(), (price, timestamp));
         env.storage().instance().set(&PRICES_KEY, &prices);
-        let mut history = Self::history(&env);
-        history.set((asset, timestamp), price);
-        env.storage().instance().set(&HISTORY_KEY, &history);
+        let key = (HISTORY_KEY, Self::epoch(&env), asset, timestamp);
+        env.storage().temporary().set(&key, &price);
+        env.storage().temporary().extend_ttl(&key, HISTORY_TTL, HISTORY_TTL);
         touch(&env);
     }
 
@@ -127,7 +132,7 @@ impl MockRedstone {
         require_testnet(&env);
         require_admin(&env);
         env.storage().instance().remove(&PRICES_KEY);
-        env.storage().instance().remove(&HISTORY_KEY);
+        env.storage().instance().set(&EPOCH_KEY, &(Self::epoch(&env) + 1));
         touch(&env);
     }
 
@@ -156,8 +161,9 @@ impl MockRedstone {
     /// SEP-40 `price`. Later prints don't hide it.
     pub fn price(env: Env, asset: Asset, timestamp: u64) -> Option<PriceData> {
         require_testnet(&env);
-        Self::history(&env)
-            .get((asset, timestamp))
+        env.storage()
+            .temporary()
+            .get(&(HISTORY_KEY, Self::epoch(&env), asset, timestamp))
             .map(|price| PriceData { price, timestamp })
     }
 
@@ -174,11 +180,8 @@ impl MockRedstone {
             .unwrap_or(DEFAULT_RESOLUTION_SECS)
     }
 
-    fn history(env: &Env) -> Map<(Asset, u64), i128> {
-        env.storage()
-            .instance()
-            .get(&HISTORY_KEY)
-            .unwrap_or_else(|| Map::new(env))
+    fn epoch(env: &Env) -> u32 {
+        env.storage().instance().get(&EPOCH_KEY).unwrap_or(0)
     }
 
     fn prices(env: &Env) -> Map<Asset, (i128, u64)> {
@@ -320,6 +323,9 @@ mod test {
         assert_eq!(client.price(&asset, &300).map(|p| p.price), Some(11));
         assert_eq!(client.price(&asset, &301), None);
         assert_eq!(client.lastprice(&asset).map(|p| p.price), Some(99));
+
+        client.set_none();
+        assert_eq!(client.price(&asset, &300), None);
     }
 
     #[test]
