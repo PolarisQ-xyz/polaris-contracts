@@ -1,17 +1,15 @@
 #![no_std]
+// Tech debt: a few events still use the pre-`#[contractevent]` publish call.
+#![allow(deprecated)]
 
 //! Polaris smart wallet — a Soroban custom account contract authorized by a
 //! WebAuthn passkey (secp256r1) instead of a classic Ed25519 keypair.
 //!
-//! ## Status: optional integration, reduced scope (see issue #128)
+//! ## Status: testnet, unaudited
 //!
-//! `polaris-frontend` replaced passkey/WebAuthn auth with Freighter
-//! wallet-connect, so passkey smart wallets are **no longer the sign-in path
-//! for bettors**. This crate is kept as an *optional, reduced-scope*
-//! integration — it is not wired into the main app's login flow and is not
-//! maintained as a production account story. Owner: @polaris-maintainers.
-//! Hardening issues (#9, #33, and siblings) are triaged accordingly; do not
-//! hold real value here without an independent security review.
+//! The Polaris web app deploys one of these per account, through
+//! `smart-wallet-factory`, and signs bets with the passkey. Do not hold real
+//! value here without an independent security review.
 //!
 //! This makes a passkey-backed contract address usable anywhere a normal
 //! `Address` is expected — including as the `user` argument to the market
@@ -64,6 +62,7 @@
 //!    from an untrusted page (a phishing clone, a different origin under
 //!    the same `rpId` registrable domain) would pass (1) and (2) with no
 //!    way to tell it apart from the real thing without this third check.
+//!
 //! Skipping any of the three breaks the scheme: (1) alone accepts a valid
 //! signature over an unrelated challenge; (2) alone has nothing to verify
 //! against; (1)+(2) without (3) can't distinguish *where* the signing
@@ -119,24 +118,18 @@
 //! ## Accepted `clientDataJSON` shapes (and deliberate rejections)
 //!
 //! `client_data_json` is parsed with `serde-json-core` into a struct holding
-//! only `type`, `challenge` and `origin`; every other field is ignored. The
+//! only `type`, `challenge`, `origin` and `crossOrigin`; every other field is ignored. The
 //! test matrix in `test.rs` pins the resulting behaviour:
 //! - **Accepted**: extra fields before/after the checked ones (`tokenBinding`,
-//!   `topOrigin`, `crossOrigin`, …), any field order, `crossOrigin:false`,
-//!   and escaped characters (`\uXXXX`, `\/`, `\"`) inside *non-checked*
-//!   fields. The signature covers the exact bytes, so these are genuine
-//!   vectors, not byte-edited ones.
-//! - **Deliberately rejected**: malformed JSON, missing `type`/`challenge`/
-//!   `origin`, and non-string values for those keys — all
-//!   `ClientDataJsonParseError`. Escapes inside a *checked* field are
-//!   compared after decoding, so `"https:\/\/…"` still matches the stored
-//!   origin; an escape that decodes to a different value is an
-//!   `OriginMismatch`/`ChallengeMismatch`/`TypeMismatch`, never a silent
-//!   pass.
-//! - **Known gap, not enforced here**: `crossOrigin:true` is *not* rejected
-//!   by this contract — the field is not parsed, so a ceremony relayed from
-//!   an iframe would pass. The frontend must refuse to submit such
-//!   assertions; adding the check on-chain is tracked separately.
+//!   `topOrigin`, …), any field order, `crossOrigin:false`, and escaped
+//!   characters inside *non-checked* fields.
+//! - **Rejected**: truncated JSON, a checked field missing or not a string
+//!   (`ClientDataJsonParseError`), and any escaped spelling of a checked
+//!   value, even one that decodes to the right text: values are compared as
+//!   raw bytes, giving `OriginMismatch`/`ChallengeMismatch`/`TypeMismatch`.
+//! - **Also rejected**: `crossOrigin:true`, a prompt shown inside an iframe on
+//!   another site, with `CrossOriginNotAllowed` (#209). A missing field is
+//!   accepted: older browsers omit it and only allow same-origin prompts.
 
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
@@ -145,7 +138,9 @@ use soroban_sdk::{
     symbol_short, Address, Bytes, BytesN, Env, Symbol, Vec,
 };
 
-mod base64_url;
+#[doc(hidden)]
+pub mod base64_url;
+mod client_data_json;
 mod events;
 
 #[cfg(test)]
@@ -187,7 +182,37 @@ pub enum Error {
     OriginMismatch = 5,
     TypeMismatch = 6,
     InvalidPublicKey = 7,
-    CrossOriginNotAllowed = 8,
+    NoGuardians = 8,
+    InvalidGuardianConfig = 9,
+    NotAGuardian = 10,
+    DuplicateApprover = 11,
+    InsufficientApprovals = 12,
+    NoPendingRecovery = 13,
+    RecoveryNotReady = 14,
+    /// `authenticator_data[0..32]` (the rpIdHash) differs from the
+    /// `sha256(rpId)` pinned at `init` (WebAuthn §7.2 step 13).
+    RpIdMismatch = 15,
+    /// Flags byte lacks UP or UV (WebAuthn §7.2 steps 14–15).
+    UserNotVerified = 16,
+    /// `authenticator_data` is shorter than the 37-byte fixed prefix.
+    AuthenticatorDataTooShort = 17,
+    /// `crossOrigin:true`: the passkey prompt was shown inside an iframe on
+    /// another site (#209).
+    CrossOriginNotAllowed = 18,
+}
+
+/// rpIdHash (32) ‖ flags (1) ‖ signCount (4).
+const AUTH_DATA_FIXED_LEN: usize = 37;
+const FLAG_UP: u8 = 0x01;
+const FLAG_UV: u8 = 0x04;
+
+/// Copies the first `out.len()` bytes of `bytes` into `out`; `None` if
+/// `bytes` is shorter than that.
+fn read_prefix(bytes: &Bytes, out: &mut [u8]) -> Option<()> {
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = bytes.get(i as u32)?;
+    }
+    Some(())
 }
 
 #[contract]
@@ -231,7 +256,7 @@ impl SmartWallet {
         env.storage().instance().set(&STORAGE_KEY_ORIGIN, &origin);
         env.storage().instance().set(&STORAGE_KEY_RP_ID_HASH, &rp_id_hash);
         touch(&env);
-        events::Init { origin }.publish(&env);
+        events::Init { origin, public_key }.publish(&env);
         Ok(())
     }
 
@@ -408,16 +433,6 @@ pub struct Signature {
     pub signature: BytesN<64>,
 }
 
-#[derive(serde::Deserialize)]
-struct ClientDataJson<'a> {
-    #[serde(rename = "type")]
-    type_: &'a str,
-    challenge: &'a str,
-    origin: &'a str,
-    #[serde(rename = "crossOrigin", default)]
-    cross_origin: bool,
-}
-
 #[contractimpl]
 impl CustomAccountInterface for SmartWallet {
     type Signature = Signature;
@@ -470,8 +485,7 @@ impl CustomAccountInterface for SmartWallet {
         let mut cdj_buf = [0u8; MAX_CLIENT_DATA_JSON_LEN as usize];
         let cdj = &mut cdj_buf[..cdj_len as usize];
         read_prefix(&signature.client_data_json, cdj).ok_or(Error::ClientDataJsonParseError)?;
-        let (client_data, _) =
-            serde_json_core::from_slice::<ClientDataJson>(cdj).map_err(|_| Error::ClientDataJsonParseError)?;
+        let client_data = client_data_json::parse(cdj).map_err(|_| Error::ClientDataJsonParseError)?;
         if client_data.type_ != "webauthn.get" {
             return Err(Error::TypeMismatch);
         }
@@ -482,6 +496,9 @@ impl CustomAccountInterface for SmartWallet {
         }
         if Bytes::from_slice(&env, client_data.origin.as_bytes()) != origin {
             return Err(Error::OriginMismatch);
+        }
+        if client_data.cross_origin {
+            return Err(Error::CrossOriginNotAllowed);
         }
 
         // WebAuthn signs authenticator_data ‖ sha256(client_data_json).

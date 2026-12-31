@@ -145,7 +145,6 @@ fn deployed_wallet_is_initialized_with_the_given_key() {
 
 #[test]
 fn deploy_emits_a_deploy_event_indexing_the_wallet() {
-    use soroban_sdk::testutils::Events as _;
     use soroban_sdk::{Symbol, TryIntoVal};
 
     let env = Env::default();
@@ -155,8 +154,9 @@ fn deploy_emits_a_deploy_event_indexing_the_wallet() {
     let client = SmartWalletFactoryClient::new(&env, &factory_id);
     let wallet_address = client.deploy(&pk);
 
-    let events = env.events().all();
-    let (contract, topics, data) = events.last().expect("deploy must emit an event");
+    let (contract, topics, data) = polaris_test_utils::events(&env)
+        .pop()
+        .expect("deploy must emit an event");
     assert_eq!(contract, factory_id);
     assert_eq!(topics.len(), 2);
     let topic0: Symbol = topics.get(0).unwrap().try_into_val(&env).unwrap();
@@ -200,7 +200,7 @@ fn deploy_with_malformed_key_fails_atomically() {
     // The child's `init` rejected the key, so the whole deploy rolled back:
     // no contract exists at the address `resolve` predicts for that key.
     let predicted = client.resolve(&bad_pk);
-    let stored_pk: Result<BytesN<65>, _> = env.try_invoke_contract(
+    let stored_pk = env.try_invoke_contract::<BytesN<65>, soroban_sdk::Error>(
         &predicted,
         &soroban_sdk::Symbol::new(&env, "get_public_key"),
         soroban_sdk::vec![&env],
@@ -267,7 +267,7 @@ fn constructor_cannot_be_rerun_to_repin_config() {
     // not replace the admin.
     use soroban_sdk::IntoVal as _;
     let other_admin = Address::generate(&env);
-    let rerun: Result<(), _> = env.try_invoke_contract(
+    let rerun = env.try_invoke_contract::<(), soroban_sdk::Error>(
         &factory_id,
         &soroban_sdk::Symbol::new(&env, "__constructor"),
         soroban_sdk::vec![
