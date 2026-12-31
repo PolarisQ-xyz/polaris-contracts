@@ -138,8 +138,7 @@ use soroban_sdk::{
     symbol_short, Address, Bytes, BytesN, Env, Symbol, Vec,
 };
 
-#[doc(hidden)]
-pub mod base64_url;
+mod base64_url;
 mod client_data_json;
 mod events;
 
