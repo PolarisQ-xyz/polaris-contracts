@@ -294,7 +294,7 @@ pub fn reflector_price_to_cents(price: i128, decimals: u32) -> i128 {
 }
 
 /// Stellar's SEP-40 oracle interface
-/// (https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0040.md),
+/// (<https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0040.md>),
 /// copied verbatim rather than reimplemented — the pattern the ecosystem
 /// uses for calling a third-party contract by known interface when
 /// there's no local wasm to `contractimport!` against. Originally added
