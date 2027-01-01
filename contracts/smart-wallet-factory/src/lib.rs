@@ -79,8 +79,11 @@ fn touch(env: &Env) {
 /// if nothing there answers `get_public_key` (empty address, or a contract
 /// that isn't an initialized wallet). Shared by `deploy` and `is_deployed`.
 fn wallet_public_key(env: &Env, address: &Address) -> Option<BytesN<65>> {
-    let existing: Result<Result<BytesN<65>, _>, _> =
-        env.try_invoke_contract(address, &Symbol::new(env, "get_public_key"), vec![env]);
+    let existing = env.try_invoke_contract::<BytesN<65>, soroban_sdk::Error>(
+        address,
+        &Symbol::new(env, "get_public_key"),
+        vec![env],
+    );
     match existing {
         Ok(Ok(pk)) => Some(pk),
         _ => None,

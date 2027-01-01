@@ -11,7 +11,7 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 /// This is the length contract between `src` and `dst`; callers must size
 /// their output buffer with it.
 pub const fn encoded_len(n: usize) -> usize {
-    (n * 4 + 2) / 3
+    (n * 4).div_ceil(3)
 }
 
 /// Encodes `src` as unpadded base64url into `dst`.
@@ -54,7 +54,10 @@ pub fn encode(dst: &mut [u8], src: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use std::{vec, vec::Vec};
 
     fn encode_to_vec(src: &[u8]) -> Vec<u8> {
         let mut dst = vec![0u8; encoded_len(src.len())];

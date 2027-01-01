@@ -39,6 +39,13 @@ use soroban_sdk::{contract, contractimpl, symbol_short, Address, Env, Map, Symbo
 
 const ADMIN_KEY: Symbol = symbol_short!("admin");
 const PRICES_KEY: Symbol = symbol_short!("px");
+/// Each past print, for `price`: its own temporary entry, keyed by
+/// `(HISTORY_KEY, epoch, asset, timestamp)`, so old ones expire by themselves.
+const HISTORY_KEY: Symbol = symbol_short!("hist");
+/// Bumped by `set_none`, which makes every earlier print unreachable.
+const EPOCH_KEY: Symbol = symbol_short!("epoch");
+/// About a day at 5s per ledger, like the real feed's own retention.
+const HISTORY_TTL: u32 = 17_280;
 const DECIMALS_KEY: Symbol = symbol_short!("dec");
 const RESOLUTION_KEY: Symbol = symbol_short!("res");
 
@@ -109,9 +116,13 @@ impl MockRedstone {
     /// silently passing.
     pub fn set_price(env: Env, asset: Asset, price: i128, timestamp: u64) {
         require_testnet(&env);
+        require_admin(&env);
         let mut prices = Self::prices(&env);
-        prices.set(asset, (price, timestamp));
+        prices.set(asset.clone(), (price, timestamp));
         env.storage().instance().set(&PRICES_KEY, &prices);
+        let key = (HISTORY_KEY, Self::epoch(&env), asset, timestamp);
+        env.storage().temporary().set(&key, &price);
+        env.storage().temporary().extend_ttl(&key, HISTORY_TTL, HISTORY_TTL);
         touch(&env);
     }
 
@@ -119,18 +130,22 @@ impl MockRedstone {
     /// "no price yet" is a whole-contract state, not a per-asset one.
     pub fn set_none(env: Env) {
         require_testnet(&env);
+        require_admin(&env);
         env.storage().instance().remove(&PRICES_KEY);
+        env.storage().instance().set(&EPOCH_KEY, &(Self::epoch(&env) + 1));
         touch(&env);
     }
 
     pub fn set_decimals(env: Env, decimals: u32) {
         require_testnet(&env);
+        require_admin(&env);
         env.storage().instance().set(&DECIMALS_KEY, &decimals);
         touch(&env);
     }
 
     pub fn set_resolution(env: Env, resolution: u32) {
         require_testnet(&env);
+        require_admin(&env);
         env.storage().instance().set(&RESOLUTION_KEY, &resolution);
         touch(&env);
     }
@@ -140,6 +155,16 @@ impl MockRedstone {
         Self::prices(&env)
             .get(asset)
             .map(|(price, timestamp)| PriceData { price, timestamp })
+    }
+
+    /// The print stamped exactly `timestamp`, like the real providers'
+    /// SEP-40 `price`. Later prints don't hide it.
+    pub fn price(env: Env, asset: Asset, timestamp: u64) -> Option<PriceData> {
+        require_testnet(&env);
+        env.storage()
+            .temporary()
+            .get(&(HISTORY_KEY, Self::epoch(&env), asset, timestamp))
+            .map(|price| PriceData { price, timestamp })
     }
 
     pub fn decimals(env: Env) -> u32 {
@@ -153,6 +178,10 @@ impl MockRedstone {
             .instance()
             .get(&RESOLUTION_KEY)
             .unwrap_or(DEFAULT_RESOLUTION_SECS)
+    }
+
+    fn epoch(env: &Env) -> u32 {
+        env.storage().instance().get(&EPOCH_KEY).unwrap_or(0)
     }
 
     fn prices(env: &Env) -> Map<Asset, (i128, u64)> {
@@ -169,8 +198,8 @@ mod test {
 
     use super::*;
     use soroban_sdk::{
-        testutils::{Address as _, Ledger as _},
-        Address, Bytes,
+        testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
+        Address, Bytes, IntoVal, Val, Vec,
     };
 
     fn env_on(passphrase: &str) -> Env {
@@ -192,7 +221,8 @@ mod test {
             "Standalone Network ; February 2017",
         ] {
             let env = env_on(passphrase);
-            let id = env.register(MockRedstone, ());
+            env.mock_all_auths(); // so only the network check can refuse
+            let id = env.register(MockRedstone, (Address::generate(&env),));
             let client = MockRedstoneClient::new(&env, &id);
             let asset = Asset::Other(Symbol::new(&env, "XLM"));
 
@@ -207,15 +237,16 @@ mod test {
                 "set_resolution on {passphrase}"
             );
             assert!(client.try_lastprice(&asset).is_err(), "lastprice on {passphrase}");
+            assert!(client.try_price(&asset, &1).is_err(), "price on {passphrase}");
             assert!(client.try_decimals().is_err(), "decimals on {passphrase}");
             assert!(client.try_resolution().is_err(), "resolution on {passphrase}");
         }
     }
 
-    #[test]
-    fn returns_none_until_a_price_is_set_then_echoes_it_back() {
+    fn setup() -> (Env, Address, MockRedstoneClient<'static>) {
         let env = testnet_env();
-        let id = env.register(MockRedstone, ());
+        let admin = Address::generate(&env);
+        let id = env.register(MockRedstone, (admin.clone(),));
         let client = MockRedstoneClient::new(&env, &id);
         (env, admin, client)
     }
@@ -282,10 +313,25 @@ mod test {
     }
 
     #[test]
+    fn price_reads_one_exact_print_even_after_a_later_one() {
+        let (env, _, client) = setup();
+        env.mock_all_auths();
+        let asset = Asset::Other(Symbol::new(&env, "XLM"));
+        client.set_price(&asset, &11, &300);
+        client.set_price(&asset, &99, &600);
+
+        assert_eq!(client.price(&asset, &300).map(|p| p.price), Some(11));
+        assert_eq!(client.price(&asset, &301), None);
+        assert_eq!(client.lastprice(&asset).map(|p| p.price), Some(99));
+
+        client.set_none();
+        assert_eq!(client.price(&asset, &300), None);
+    }
+
+    #[test]
     fn prices_are_keyed_by_asset() {
-        let env = testnet_env();
-        let id = env.register(MockRedstone, ());
-        let client = MockRedstoneClient::new(&env, &id);
+        let (env, _, client) = setup();
+        env.mock_all_auths();
         let priced = Asset::Stellar(Address::generate(&env));
         let other = Asset::Other(Symbol::new(&env, "XLM"));
 
@@ -306,9 +352,8 @@ mod test {
 
     #[test]
     fn set_decimals_and_set_resolution_override_the_defaults() {
-        let env = testnet_env();
-        let id = env.register(MockRedstone, ());
-        let client = MockRedstoneClient::new(&env, &id);
+        let (env, _, client) = setup();
+        env.mock_all_auths();
 
         client.set_decimals(&14);
         client.set_resolution(&600);
@@ -318,9 +363,8 @@ mod test {
 
     #[test]
     fn set_none_clears_a_previously_set_price() {
-        let env = testnet_env();
-        let id = env.register(MockRedstone, ());
-        let client = MockRedstoneClient::new(&env, &id);
+        let (env, _, client) = setup();
+        env.mock_all_auths();
         let asset = Asset::Other(Symbol::new(&env, "XLM"));
 
         client.set_price(&asset, &1, &1);

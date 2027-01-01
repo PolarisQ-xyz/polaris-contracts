@@ -39,8 +39,8 @@ fn isqrt_rounds_down_just_below_a_perfect_square() {
 #[test]
 fn isqrt_i128_max_does_not_overflow() {
     let r = isqrt(i128::MAX);
-    assert!(r * r <= i128::MAX);
-    assert!((r + 1).checked_mul(r + 1).is_none_or(|sq| sq > i128::MAX));
+    assert!(r.checked_mul(r).is_some());
+    assert!((r + 1).checked_mul(r + 1).is_none());
 }
 
 #[test]

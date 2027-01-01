@@ -1,4 +1,5 @@
 #![cfg(test)]
+extern crate std;
 
 use super::*;
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature as P256Signature, SigningKey};
@@ -15,9 +16,9 @@ const TEST_SK: [u8; 32] = [
 
 /// Unpadded base64url, mirroring `base64_url::encode` (test-side, so the
 /// helper doesn't depend on the contract's fixed-size buffer).
-fn b64url(data: &[u8]) -> String {
+fn b64url(data: &[u8]) -> std::string::String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
+    let mut out = std::string::String::new();
     for chunk in data.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
         let val = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
@@ -67,7 +68,7 @@ fn sign_assertion(
     authenticator_data[32] = flags;
     authenticator_data[33..37].copy_from_slice(&5u32.to_be_bytes());
 
-    let mut cdj = Vec::new();
+    let mut cdj = std::vec::Vec::new();
     cdj.extend_from_slice(b"{\"type\":\"");
     cdj.extend_from_slice(type_.as_bytes());
     cdj.extend_from_slice(b"\",\"challenge\":\"");
@@ -78,9 +79,15 @@ fn sign_assertion(
     cdj.extend_from_slice(extra_cdj);
     cdj.push(b'}');
 
-    let mut signed = Vec::new();
-    signed.extend_from_slice(&authenticator_data);
-    signed.extend_from_slice(&env.crypto().sha256(&Bytes::from_slice(env, &cdj)).to_array());
+    sign_client_data(env, &authenticator_data, &cdj)
+}
+
+/// Signs raw `authenticator_data` and `client_data_json` bytes with `TEST_SK`.
+fn sign_client_data(env: &Env, authenticator_data: &[u8; 37], cdj: &[u8]) -> Signature {
+    let signing_key = SigningKey::from_slice(&TEST_SK).expect("valid test scalar");
+    let mut signed = std::vec::Vec::new();
+    signed.extend_from_slice(authenticator_data);
+    signed.extend_from_slice(&env.crypto().sha256(&Bytes::from_slice(env, cdj)).to_array());
     let digest = env.crypto().sha256(&Bytes::from_slice(env, &signed)).to_array();
 
     let sig: P256Signature = signing_key.sign_prehash(&digest).expect("prehash signing cannot fail");
@@ -90,8 +97,8 @@ fn sign_assertion(
     raw[32..].copy_from_slice(&sig.s().to_bytes());
 
     Signature {
-        authenticator_data: Bytes::from_slice(env, &authenticator_data),
-        client_data_json: Bytes::from_slice(env, &cdj),
+        authenticator_data: Bytes::from_slice(env, authenticator_data),
+        client_data_json: Bytes::from_slice(env, cdj),
         signature: BytesN::from_array(env, &raw),
     }
 }
@@ -301,13 +308,10 @@ const CDJ_REORDERED: &[u8] = br#"{"origin":"https://polaris-frontend-iota.vercel
 const CDJ_ESCAPES_IN_UNCHECKED_FIELDS: &[u8] = br#"{"type":"webauthn.get","challenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","origin":"https://polaris-frontend-iota.vercel.app","crossOrigin":false,"note":"a\/b \u00e9 \"quoted\"","topOrigin":"https:\/\/polaris-frontend-iota.vercel.app"}"#;
 
 /// Escapes inside the *checked* `origin` field that decode to the trusted
-/// origin — must still be accepted (comparison is on decoded values).
+/// origin — rejected, since the comparison is on raw bytes.
 const CDJ_ESCAPES_IN_CHECKED_ORIGIN: &[u8] = br#"{"type":"webauthn.get","challenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","origin":"https:\/\/polaris-frontend-iota.vercel.app","crossOrigin":false}"#;
 
-/// `crossOrigin:true` — a ceremony relayed from an iframe. **Known gap**:
-/// the contract does not parse this field, so it accepts the assertion; the
-/// frontend is responsible for refusing to submit it. Pinned here so the
-/// gap is visible and any future on-chain check flips this expectation.
+/// `crossOrigin:true` — a ceremony relayed from an iframe; must be rejected.
 const CDJ_CROSS_ORIGIN_TRUE: &[u8] = br#"{"type":"webauthn.get","challenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","origin":"https://polaris-frontend-iota.vercel.app","crossOrigin":true}"#;
 
 /// `origin` escaped to a *different* value than the trusted one.
@@ -326,108 +330,19 @@ const CDJ_NON_STRING_CHALLENGE: &[u8] = br#"{"type":"webauthn.get","challenge":1
 const CDJ_MISSING_ORIGIN: &[u8] =
     br#"{"type":"webauthn.get","challenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","crossOrigin":false}"#;
 
-/// A genuine, independently-signed assertion whose `clientDataJSON` carries
-/// extra fields before/after the checked ones, a reordered field list, and
-/// `crossOrigin:false` — i.e. the realistic browser shape, not the minimal
-/// one `known_good_vector` uses. Same keypair and challenge as
-/// `known_good_vector`; only the JSON bytes (and hence the signature) differ.
-fn realistic_client_data_json_vector(env: &Env) -> (BytesN<65>, BytesN<32>, Signature) {
-    let signature_payload = BytesN::from_array(env, &[0u8; 32]);
-
-    let public_key = BytesN::from_array(
-        env,
-        &[
-            4, 245, 24, 56, 181, 182, 78, 255, 175, 82, 86, 73, 236, 32, 131, 180, 55, 65, 56, 28, 189, 67, 4, 4, 75,
-            89, 229, 127, 222, 199, 80, 159, 209, 60, 183, 241, 81, 12, 118, 140, 137, 200, 48, 200, 85, 41, 205, 112,
-            153, 93, 229, 215, 144, 77, 44, 203, 181, 16, 247, 49, 135, 169, 159, 231, 115,
-        ],
-    );
-    let authenticator_data = Bytes::from_array(
-        env,
-        &[
-            163, 121, 166, 246, 238, 175, 185, 165, 94, 55, 140, 17, 128, 52, 226, 117, 30, 104, 47, 171, 159, 45, 48,
-            171, 19, 210, 18, 85, 134, 206, 25, 71, 5, 0, 0, 0, 5,
-        ],
-    );
-    let client_data_json = Bytes::from_slice(env, CDJ_EXTRA_FIELDS_AFTER);
-    let sig = BytesN::from_array(
-        env,
-        &[
-            156, 121, 220, 93, 88, 120, 64, 51, 54, 174, 244, 196, 117, 16, 93, 76, 124, 93, 74, 78, 109, 54, 55, 142,
-            168, 194, 36, 232, 210, 152, 195, 73, 96, 234, 50, 228, 254, 45, 206, 80, 163, 43, 95, 183, 211, 79, 249,
-            149, 58, 133, 196, 174, 65, 50, 223, 143, 200, 226, 218, 119, 63, 0, 209, 43,
-        ],
-    );
-
-    (
-        public_key,
-        signature_payload,
-        Signature {
-            authenticator_data,
-            client_data_json,
-            signature: sig,
-        },
-    )
+/// Signs one JSON variant with `TEST_SK`, over the pinned rpIdHash.
+fn signed_variant(env: &Env, json: &[u8]) -> Signature {
+    let mut authenticator_data = [0u8; 37];
+    authenticator_data[..32].copy_from_slice(&rp_id_hash(env).to_array());
+    authenticator_data[32] = 0x05;
+    authenticator_data[36] = 5;
+    sign_client_data(env, &authenticator_data, json)
 }
 
-/// The authenticator data shared by every vector in this file (same
-/// credential, same rpId hash, signCount 5).
-fn authenticator_data(env: &Env) -> Bytes {
-    Bytes::from_array(
-        env,
-        &[
-            163, 121, 166, 246, 238, 175, 185, 165, 94, 55, 140, 17, 128, 52, 226, 117, 30, 104, 47, 171, 159, 45, 48,
-            171, 19, 210, 18, 85, 134, 206, 25, 71, 5, 0, 0, 0, 5,
-        ],
-    )
-}
-
-/// Raw r‖s signatures (low-S) over `sha256(authenticator_data ‖
-/// sha256(<variant JSON>))` for the `known_good_vector` keypair, one per
-/// accepted variant below. Generated with Node's `crypto` (P-256,
-/// IEEE-P1363, normalized to low-S) exactly like `known_good_vector`.
-fn sig_baseline() -> [u8; 64] {
-    [
-        156, 121, 220, 93, 88, 120, 64, 51, 54, 174, 244, 196, 117, 16, 93, 76, 124, 93, 74, 78, 109, 54, 55, 142, 168,
-        194, 36, 232, 210, 152, 195, 73, 96, 234, 50, 228, 254, 45, 206, 80, 163, 43, 95, 183, 211, 79, 249, 149, 58,
-        133, 196, 174, 65, 50, 223, 143, 200, 226, 218, 119, 63, 0, 209, 43,
-    ]
-}
-
-fn sig_extra_before() -> [u8; 64] {
-    [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ]
-}
-
-fn sig_extra_after() -> [u8; 64] {
-    [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ]
-}
-
-fn sig_reordered() -> [u8; 64] {
-    [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ]
-}
-
-fn sig_escapes_unchecked() -> [u8; 64] {
-    [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ]
-}
-
-/// Escapes inside the *checked* `origin` field decode to the trusted origin,
-/// so the origin check passes — but the signature covers the raw bytes, so a
-/// re-encoded JSON can never be replayed: it fails cryptographically (trap),
-/// never silently passes on a decoded match.
+/// Checked fields are compared on their raw bytes: an escaped spelling of the
+/// trusted origin is refused outright, before the signature is looked at.
 #[test]
-fn escaped_origin_that_decodes_to_trusted_origin_still_needs_its_own_signature() {
+fn escaped_spelling_of_the_trusted_origin_is_rejected() {
     let env = Env::default();
     let contract_id = env.register(SmartWallet, ());
     let client = SmartWalletClient::new(&env, &contract_id);
@@ -438,7 +353,7 @@ fn escaped_origin_that_decodes_to_trusted_origin_still_needs_its_own_signature()
     escaped.client_data_json = Bytes::from_slice(&env, CDJ_ESCAPES_IN_CHECKED_ORIGIN);
 
     let result = check_auth(&env, &contract_id, escaped);
-    assert_eq!(result, Err(Err(soroban_sdk::InvokeError::Abort)));
+    assert_eq!(result, Err(Ok(Error::OriginMismatch)));
 
     // The untouched vector still passes, proving the harness is sane.
     let result = check_auth(&env, &contract_id, signature);
@@ -452,7 +367,8 @@ fn realistic_client_data_json_accepted() {
     let env = Env::default();
     let contract_id = env.register(SmartWallet, ());
     let client = SmartWalletClient::new(&env, &contract_id);
-    let (pk, _, signature) = realistic_client_data_json_vector(&env);
+    let pk = test_public_key(&env);
+    let signature = signed_variant(&env, CDJ_EXTRA_FIELDS_AFTER);
     client.init(&pk, &origin(&env), &rp_id_hash(&env));
 
     let result = check_auth(&env, &contract_id, signature);
@@ -465,39 +381,30 @@ fn realistic_client_data_json_accepted() {
 /// acceptance is proven end-to-end, not just "parsed".
 #[test]
 fn client_data_json_variant_matrix_accepted() {
-    let cases: [(&str, &[u8], [u8; 64]); 5] = [
-        ("baseline crossOrigin:false", CDJ_BASELINE, sig_baseline()),
-        ("extra fields before", CDJ_EXTRA_FIELDS_BEFORE, sig_extra_before()),
-        ("extra fields after", CDJ_EXTRA_FIELDS_AFTER, sig_extra_after()),
-        ("reordered fields", CDJ_REORDERED, sig_reordered()),
-        (
-            "escapes in unchecked fields",
-            CDJ_ESCAPES_IN_UNCHECKED_FIELDS,
-            sig_escapes_unchecked(),
-        ),
+    let cases: [(&str, &[u8]); 5] = [
+        ("baseline crossOrigin:false", CDJ_BASELINE),
+        ("extra fields before", CDJ_EXTRA_FIELDS_BEFORE),
+        ("extra fields after", CDJ_EXTRA_FIELDS_AFTER),
+        ("reordered fields", CDJ_REORDERED),
+        ("escapes in unchecked fields", CDJ_ESCAPES_IN_UNCHECKED_FIELDS),
     ];
-    for (name, json, sig) in cases {
+    for (name, json) in cases {
         let env = Env::default();
         let contract_id = env.register(SmartWallet, ());
         let client = SmartWalletClient::new(&env, &contract_id);
-        let (pk, _, _) = known_good_vector(&env);
+        let pk = test_public_key(&env);
         client.init(&pk, &origin(&env), &rp_id_hash(&env));
 
-        let signature = Signature {
-            authenticator_data: authenticator_data(&env),
-            client_data_json: Bytes::from_slice(&env, json),
-            signature: BytesN::from_array(&env, &sig),
-        };
+        let signature = signed_variant(&env, json);
         let result = check_auth(&env, &contract_id, signature);
         assert_eq!(result, Ok(()), "variant {name} must be accepted");
     }
 }
 
-/// `crossOrigin:true` is **not** rejected by this contract (the field is not
-/// parsed) — a documented gap, enforced by the frontend instead. Pinned so a
-/// future on-chain check must update this expectation deliberately.
+/// `crossOrigin:true` — a prompt shown inside another site's iframe — is
+/// rejected on-chain, before the signature is looked at (#209).
 #[test]
-fn cross_origin_true_is_not_rejected_on_chain() {
+fn cross_origin_true_is_rejected_on_chain() {
     let env = Env::default();
     let contract_id = env.register(SmartWallet, ());
     let client = SmartWalletClient::new(&env, &contract_id);
@@ -506,8 +413,7 @@ fn cross_origin_true_is_not_rejected_on_chain() {
 
     let signature = with_client_data_json(&env, CDJ_CROSS_ORIGIN_TRUE);
     let result = check_auth(&env, &contract_id, signature);
-    // Not a parse error: the field is simply ignored.
-    assert_ne!(result, Err(Ok(Error::ClientDataJsonParseError)));
+    assert_eq!(result, Err(Ok(Error::CrossOriginNotAllowed)));
 }
 
 /// Escapes that decode to a *different* checked value are rejected by the
@@ -557,6 +463,7 @@ fn malformed_client_data_json_rejected() {
     }
 }
 
+#[allow(clippy::needless_range_loop)]
 #[test]
 fn init_rejects_non_uncompressed_public_key_prefix() {
     let env = Env::default();
@@ -584,7 +491,6 @@ fn init_rejects_non_uncompressed_public_key_prefix() {
 
 #[test]
 fn init_event_carries_origin_and_public_key() {
-    use soroban_sdk::testutils::Events as _;
     use soroban_sdk::{Symbol, TryIntoVal};
 
     let env = Env::default();
@@ -592,10 +498,9 @@ fn init_event_carries_origin_and_public_key() {
     let client = SmartWalletClient::new(&env, &contract_id);
 
     let (pk, _payload, _signature) = known_good_vector(&env);
-    client.init(&pk, &origin(&env));
+    client.init(&pk, &origin(&env), &rp_id_hash(&env));
 
-    let events = env.events().all();
-    let (contract, topics, data) = events.last().expect("init must emit an event");
+    let (contract, topics, data) = polaris_test_utils::events(&env).pop().expect("init must emit an event");
     assert_eq!(contract, contract_id);
     assert_eq!(topics.len(), 1);
     let topic0: Symbol = topics.get(0).unwrap().try_into_val(&env).unwrap();
@@ -909,4 +814,24 @@ fn get_rp_id_hash_returns_pinned_hash() {
     client.init(&pk, &origin(&env), &rp_id_hash(&env));
 
     assert_eq!(client.get_rp_id_hash(), rp_id_hash(&env));
+}
+
+/// A signature authorizes the one payload it was made for and no other.
+#[test]
+fn signature_is_bound_to_its_own_payload() {
+    let env = Env::default();
+    let contract_id = env.register(SmartWallet, ());
+    let payload = BytesN::from_array(&env, &[7u8; 32]);
+    let (pk, signature) = assertion(&env, &payload);
+    let zero_rp_id = BytesN::from_array(&env, &[0u8; 32]);
+    SmartWalletClient::new(&env, &contract_id).init(&pk, &origin(&env), &zero_rp_id);
+
+    let check = |p: &BytesN<32>| {
+        env.try_invoke_contract_check_auth::<Error>(&contract_id, p, signature.clone().into_val(&env), &vec![&env])
+    };
+    assert_eq!(check(&payload), Ok(()));
+    assert_eq!(
+        check(&BytesN::from_array(&env, &[8u8; 32])),
+        Err(Ok(Error::ChallengeMismatch))
+    );
 }

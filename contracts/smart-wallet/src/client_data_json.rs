@@ -7,6 +7,9 @@ pub struct ClientDataJson<'a> {
     pub type_: &'a str,
     pub challenge: &'a str,
     pub origin: &'a str,
+    /// Absent in older browsers, which only allowed same-origin prompts.
+    #[serde(rename = "crossOrigin", default)]
+    pub cross_origin: bool,
 }
 
 /// Parses the checked fields. String values are returned as they appear in

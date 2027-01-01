@@ -4,9 +4,6 @@ version = "0.0.0"
 publish = false
 edition = "2021"
 
-# Standalone: not a member of the root workspace.
-[workspace]
-
 [package.metadata]
 cargo-fuzz = true
 
@@ -32,5 +29,11 @@ doc = false
 [[bin]]
 name = "base64_url_encode"
 path = "fuzz_targets/base64_url_encode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "client_data_json_duplicate_keys"
+path = "fuzz_targets/client_data_json_duplicate_keys.rs"
 test = false
 doc = false
