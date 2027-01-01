@@ -24,7 +24,7 @@ jobs:
           targets: wasm32v1-none
           components: clippy
       - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
-      - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2.0.0
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       # polaris-market's wasm must exist on disk first (contractimport!); the
       # build order lives in the justfile.
       - run: just build-wasm
@@ -52,7 +52,7 @@ jobs:
           toolchain: 1.91.0
           targets: wasm32v1-none
       - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
-      - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2.0.0
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       - run: just build-wasm
       # Report-only: the repo defines no per-contract size budget yet, so none
       # is invented here. Add a threshold once maintainers pick one.
