@@ -1532,9 +1532,9 @@ dependencies = [
 
 [[package]]
 name = "pyth-lazer-stellar-sdk"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62e6303e796c225068ef9f1e656b7a218de8c75b947b8340c626242b7980133f"
+checksum = "e095dd5e45e71e3f7da889cb824b3c7aa98293cb96c94550464a71b111e233ad"
 dependencies = [
  "soroban-sdk",
 ]
