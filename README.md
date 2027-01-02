@@ -1172,6 +1172,12 @@ rate-limit plan behind that choice, are in
 [`docs/mainnet-rpc.md`](./docs/mainnet-rpc.md). `scripts/deploy.sh`
 checks that the endpoint really serves mainnet before it uploads anything.
 
+Check the selected RedStone feed's `resolution()` before choosing a window.
+For the mainnet address below it returned 43,200 seconds (12 hours) at ledger
+66,318,230. Both market and perpetual reject windows below the feed's current
+`resolution()`. Use an integer in seconds for `<REDSTONE_WINDOW_SECONDS>`. If the minimum
+exceeds your freshness limit, choose a different feed.
+
 Every `<…>` must be looked up for mainnet. None of the testnet values
 above carry over:
 
@@ -1184,7 +1190,7 @@ stellar contract invoke --id <CONTRACT_ID> --source deployer --network mainnet -
   --feed_id <PYTH_LAZER_XLM_USD_FEED_ID> --base_fee_bps 100 --min_fee_bps 20 \
   --treasury <TREASURY_OR_VAULT> --initial_liquidity <STROOPS> \
   --reflector '{"contract":"<REFLECTOR_MAINNET_ORACLE_ID>","asset":{"Other":"XLM"},"max_staleness_secs":600,"tolerance_bps":150}' \
-  --redstone '{"contract":"CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF","asset":{"Stellar":"<MAINNET_NATIVE_XLM_SAC>"},"max_staleness_secs":600,"tolerance_bps":150}'
+  --redstone '{"contract":"CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF","asset":{"Stellar":"<MAINNET_NATIVE_XLM_SAC>"},"max_staleness_secs":<REDSTONE_WINDOW_SECONDS>,"tolerance_bps":150}'
 # Never point lazer_contract at polaris-mock-lazer, or redstone at
 # polaris-mock-redstone, on mainnet. max_staleness_secs is re-validated
 # on-chain against each oracle's own resolution() at initialize().
@@ -1209,11 +1215,12 @@ stellar contract invoke --id <CONTRACT_ID> --source deployer --network testnet -
                   --max-staleness-secs 600 --tolerance-bps 150)" \
   --redstone null
 
+# Set REDSTONE_WINDOW_SECONDS to the window you chose above.
 # Each prints one line of JSON on stdout:
-$CFG feed --network mainnet --provider redstone --max-staleness-secs 600 --tolerance-bps 150
+$CFG feed --network mainnet --provider redstone --max-staleness-secs "$REDSTONE_WINDOW_SECONDS" --tolerance-bps 150
 $CFG price-oracle --network mainnet --lazer-contract <LAZER_ID> --feed-id <ID> \
   --reflector-contract <REFLECTOR_ID> --reflector-max-staleness-secs 600 --reflector-tolerance-bps 150 \
-  --redstone-max-staleness-secs 600 --redstone-tolerance-bps 150
+  --redstone-max-staleness-secs "$REDSTONE_WINDOW_SECONDS" --redstone-tolerance-bps 150
 $CFG feed   # no flags in a terminal: prompts for each value
 ```
 

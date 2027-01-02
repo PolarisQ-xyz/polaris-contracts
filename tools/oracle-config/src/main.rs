@@ -90,6 +90,14 @@ impl Inputs {
     }
 }
 
+fn staleness_prompt_default(network: Network, provider: Provider) -> Option<&'static str> {
+    match (network, provider) {
+        // A feed's resolution is a lower bound. Only the operator can choose an acceptable age.
+        (Network::Mainnet, Provider::Redstone) => None,
+        _ => Some("600"),
+    }
+}
+
 /// One `OracleFeedConfig`. `prefix` is `""` for `feed`, or `reflector-` /
 /// `redstone-` for a `price-oracle` leg (whose provider is fixed).
 fn feed_config(inputs: &mut Inputs, network: Network, provider: Provider, prefix: &str) -> Result<FeedConfig, String> {
@@ -122,7 +130,7 @@ fn feed_config(inputs: &mut Inputs, network: Network, provider: Provider, prefix
     let max_staleness_secs = inputs.get(
         &format!("{prefix}max-staleness-secs"),
         &format!("{label} max staleness (seconds; must be >= the oracle's resolution())"),
-        Some("600"),
+        staleness_prompt_default(network, provider),
         max_staleness_secs,
     )?;
     let tolerance_bps = inputs.get(
@@ -224,5 +232,19 @@ fn main() -> ExitCode {
             eprintln!("error: {e}\n\nRun with --help for usage.");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mainnet_redstone_requires_an_explicit_staleness_window() {
+        assert_eq!(staleness_prompt_default(Network::Mainnet, Provider::Redstone), None);
+        assert_eq!(
+            staleness_prompt_default(Network::Testnet, Provider::Reflector),
+            Some("600")
+        );
     }
 }
